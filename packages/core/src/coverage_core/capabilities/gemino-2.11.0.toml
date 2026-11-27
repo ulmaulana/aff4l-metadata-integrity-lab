@@ -1,0 +1,20 @@
+# Capability table of Gemino 2.11.0, "Tools -> Verify AFF4-L Container" in the
+# GUI (macOS and Windows; manual mode). Every value is from the v2.11.0 release
+# notes and the source at tag v2.11.0 plus the pyaff4 fork commit it pins; no
+# Gemino binary has been run, so confirmed stays false.
+# Evidence per row: docs/verifiers/gemino-2.11.0.md
+verifier = "gemino"
+display_name = "Gemino"
+version = "2.11.0"
+mode = "manual"
+confirmed = false
+source = "docs/verifiers/gemino-2.11.0.md"
+
+[protections]
+"primary_hash.sha256" = "not_supported"
+"primary_hash.sha512" = "not_supported"
+"secondary_hash.sha256" = "not_supported"
+"secondary_hash.sha512" = "not_supported"
+"signature.cms" = "not_supported"
+"signature.raw" = "not_supported"
+"stream_hash" = "supported"

@@ -1,0 +1,7 @@
+DEMONSTRATION DATA - NOT CASE EVIDENCE
+
+This file is a bundled sample for AFF4-L Coverage Lab. It stands in for an
+evidence file so that reference containers can be built without real data.
+
+Note 1: container built for a coverage experiment.
+Note 2: every value in this file is invented for the demonstration.

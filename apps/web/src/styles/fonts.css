@@ -1,0 +1,24 @@
+/*
+ * Self-hosted OFL variable fonts from the google/fonts repository (licenses next to
+ * each file in src/assets/fonts). The family names match the DESIGN.md typography
+ * tokens. Width is selected through the wdth axis (font-stretch and
+ * font-variation-settings in the type-* utilities), never with a transform.
+ * Axis ranges are read from each font's fvar table.
+ */
+@font-face {
+  font-family: "Anybody";
+  src: url("../assets/fonts/anybody/Anybody[wdth,wght].ttf") format("truetype");
+  font-style: normal;
+  font-weight: 100 900;
+  font-stretch: 50% 150%;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Martian Mono";
+  src: url("../assets/fonts/martianmono/MartianMono[wdth,wght].ttf") format("truetype");
+  font-style: normal;
+  font-weight: 100 800;
+  font-stretch: 75% 112.5%;
+  font-display: swap;
+}

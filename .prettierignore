@@ -1,0 +1,28 @@
+# Prettier formats the pnpm members (apps/web, packages/api-types), the root
+# JavaScript configuration and infra/scripts. Python members, docs and the other
+# infra files have their own tooling.
+/.venv
+/apps/api
+/apps/cli
+/apps/worker
+/packages/core
+/packages/db
+/tools
+/docs
+/infra/*
+!/infra/scripts
+/CLAUDE.md
+/pyproject.toml
+/uv.lock
+
+# Lockfile, build output and test artifacts.
+pnpm-lock.yaml
+node_modules
+dist
+playwright-report
+test-results
+
+# Generated files and binary assets.
+/apps/web/src/styles/theme.generated.css
+/apps/web/src/assets/fonts
+/packages/api-types/src/schema.d.ts

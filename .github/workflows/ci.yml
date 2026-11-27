@@ -1,0 +1,110 @@
+# CI for AFF4-L Coverage Lab (PRD section 10): every push and pull request runs
+# infra/ci/ci.sh; a weekly scheduled run audits the locked dependencies again,
+# so a vulnerability published after the last push still fails a run.
+#
+# Everything runs natively on the ubuntu-24.04 runner: PostgreSQL 17 from the
+# PGDG apt repository started with systemctl (no service containers, no
+# Docker), uv, Node.js, pnpm and rustup.
+#
+# Third-party actions are pinned to full commit SHAs (resolved 2026-11-27 from
+# each action's latest release tag, shown in the trailing comment).
+
+name: ci
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "23 4 * * 1" # weekly audit, Mondays 04:23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      COVERAGE_CI_PLAYWRIGHT_WITH_DEPS: "1"
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: PostgreSQL 17 (PGDG) and CI databases
+        run: bash infra/ci/setup-ci-database.sh
+
+      - name: Set up uv 0.11.21
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.11.21"
+          enable-cache: false
+
+      - name: Install Python 3.13
+        run: uv python install 3.13
+
+      - name: Set up pnpm 10.19.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: "10.19.0"
+
+      - name: Set up Node.js 24.21.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.21.0"
+          package-manager-cache: false
+
+      - name: rustup (minimal profile)
+        run: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/rustup-init" \
+              https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init
+            curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/rustup-init.sha256" \
+              https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init.sha256
+            (cd "$RUNNER_TEMP" && sha256sum --check --strict rustup-init.sha256)
+            chmod 0755 "$RUNNER_TEMP/rustup-init"
+            "$RUNNER_TEMP/rustup-init" -y --no-modify-path --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+          fi
+          # ci.sh installs the channel pinned in tools/aff4-forensic-harness/rust-toolchain.toml.
+
+      - name: CI checks
+        run: bash infra/ci/ci.sh
+
+  audit:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv 0.11.21
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.11.21"
+          enable-cache: false
+
+      - name: Set up pnpm 10.19.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: "10.19.0"
+
+      - name: Set up Node.js 24.21.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.21.0"
+          package-manager-cache: false
+
+      - name: Dependency audits
+        run: bash infra/ci/audit.sh

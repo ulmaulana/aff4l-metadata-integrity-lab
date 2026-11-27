@@ -1,0 +1,44 @@
+@import "tailwindcss";
+@import "./theme-base.css";
+@import "./theme.generated.css";
+@import "./fonts.css";
+
+/* "ring" appears in prose ("ink ring"); never generate the box-shadow ring utility. */
+@source not inline("ring");
+
+@layer base {
+  html {
+    background-color: var(--color-neutral);
+    color: var(--color-primary);
+  }
+
+  body {
+    @apply type-body-md;
+    min-height: 100dvh;
+    background-color: var(--color-neutral);
+  }
+
+  ::selection {
+    background-color: var(--color-primary);
+    color: var(--color-on-primary);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+}
+
+/* DESIGN.md "Motion": with prefers-reduced-motion every change is instant. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
+    animation-duration: 0s !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+}

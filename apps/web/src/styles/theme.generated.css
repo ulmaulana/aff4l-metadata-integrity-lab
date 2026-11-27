@@ -1,0 +1,212 @@
+/*
+ * GENERATED FILE. DO NOT EDIT BY HAND.
+ * Source: docs/DESIGN.md. Regenerate with `pnpm --filter web theme:generate`.
+ */
+
+/* Part 1: `designmd export --format css-tailwind docs/DESIGN.md` (@google/design.md 0.4.0). */
+@theme {
+  --color-primary: #000000;
+  --color-on-primary: #ffffff;
+  --color-secondary: #595957;
+  --color-tertiary: #f38a00;
+  --color-neutral: #dfddd9;
+  --color-graphite: #767674;
+  --color-ash: #bdbdbb;
+  --color-hairline-light: #f8f7f3;
+  --color-hairline-dark: #d2d0cb;
+  --font-display-xl: "Anybody";
+  --font-display-lg: "Anybody";
+  --font-display-md: "Anybody";
+  --font-headline-lg: "Anybody";
+  --font-headline-md: "Anybody";
+  --font-body-md: "Anybody";
+  --font-body-sm: "Anybody";
+  --font-label-md: "Anybody";
+  --font-label-sm: "Anybody";
+  --font-code-md: "Martian Mono";
+  --font-code-sm: "Martian Mono";
+  --font-hash-lg: "Martian Mono";
+  --text-display-xl: 168px;
+  --text-display-lg: 88px;
+  --text-display-md: 44px;
+  --text-headline-lg: 28px;
+  --text-headline-md: 20px;
+  --text-body-md: 15px;
+  --text-body-sm: 13px;
+  --text-label-md: 13px;
+  --text-label-sm: 11px;
+  --text-code-md: 12px;
+  --text-code-sm: 11px;
+  --text-hash-lg: 20px;
+  --tracking-display-xl: -0.02em;
+  --tracking-display-lg: -0.02em;
+  --tracking-display-md: -0.01em;
+  --tracking-label-md: 0.01em;
+  --tracking-label-sm: 0.02em;
+  --font-weight-display-xl: 800;
+  --font-weight-display-lg: 800;
+  --font-weight-display-md: 700;
+  --font-weight-headline-lg: 500;
+  --font-weight-headline-md: 500;
+  --font-weight-body-md: 400;
+  --font-weight-body-sm: 400;
+  --font-weight-label-md: 500;
+  --font-weight-label-sm: 400;
+  --font-weight-code-md: 400;
+  --font-weight-code-sm: 400;
+  --font-weight-hash-lg: 600;
+  --radius-none: 0px;
+  --radius-full: 9999px;
+  --spacing-xs: 4px;
+  --spacing-sm: 8px;
+  --spacing-md: 16px;
+  --spacing-lg: 24px;
+  --spacing-xl: 40px;
+  --spacing-xxl: 64px;
+  --spacing-margin: 40px;
+  --spacing-gutter: 24px;
+  --spacing-row-display: 96px;
+  --spacing-row-compact: 44px;
+  --spacing-bar: 88px;
+}
+
+/*
+ * Part 2: typography fields the css-tailwind exporter drops (unitless lineHeight and
+ * fontVariation), read from the same DESIGN.md front matter, and one type-<token>
+ * utility per typography token. The width axis is applied with font-stretch and
+ * font-variation-settings, never with a transform.
+ */
+@theme {
+  --leading-display-xl: 0.86;
+  --leading-display-lg: 0.9;
+  --leading-display-md: 1;
+  --leading-headline-lg: 1.2;
+  --leading-headline-md: 1.25;
+  --leading-body-md: 1.5;
+  --leading-body-sm: 1.45;
+  --leading-label-md: 1;
+  --leading-label-sm: 1;
+  --leading-code-md: 1.7;
+  --leading-code-sm: 1.6;
+  --leading-hash-lg: 1.2;
+}
+
+@utility type-display-xl {
+  font-family: var(--font-display-xl), sans-serif;
+  font-size: var(--text-display-xl);
+  font-weight: var(--font-weight-display-xl);
+  line-height: var(--leading-display-xl);
+  letter-spacing: var(--tracking-display-xl);
+  font-stretch: 150%;
+  font-variation-settings: "wdth" 150;
+}
+
+@utility type-display-lg {
+  font-family: var(--font-display-lg), sans-serif;
+  font-size: var(--text-display-lg);
+  font-weight: var(--font-weight-display-lg);
+  line-height: var(--leading-display-lg);
+  letter-spacing: var(--tracking-display-lg);
+  font-stretch: 150%;
+  font-variation-settings: "wdth" 150;
+}
+
+@utility type-display-md {
+  font-family: var(--font-display-md), sans-serif;
+  font-size: var(--text-display-md);
+  font-weight: var(--font-weight-display-md);
+  line-height: var(--leading-display-md);
+  letter-spacing: var(--tracking-display-md);
+  font-stretch: 150%;
+  font-variation-settings: "wdth" 150;
+}
+
+@utility type-headline-lg {
+  font-family: var(--font-headline-lg), sans-serif;
+  font-size: var(--text-headline-lg);
+  font-weight: var(--font-weight-headline-lg);
+  line-height: var(--leading-headline-lg);
+  letter-spacing: normal;
+  font-stretch: 125%;
+  font-variation-settings: "wdth" 125;
+}
+
+@utility type-headline-md {
+  font-family: var(--font-headline-md), sans-serif;
+  font-size: var(--text-headline-md);
+  font-weight: var(--font-weight-headline-md);
+  line-height: var(--leading-headline-md);
+  letter-spacing: normal;
+  font-stretch: 125%;
+  font-variation-settings: "wdth" 125;
+}
+
+@utility type-body-md {
+  font-family: var(--font-body-md), sans-serif;
+  font-size: var(--text-body-md);
+  font-weight: var(--font-weight-body-md);
+  line-height: var(--leading-body-md);
+  letter-spacing: normal;
+  font-stretch: 110%;
+  font-variation-settings: "wdth" 110;
+}
+
+@utility type-body-sm {
+  font-family: var(--font-body-sm), sans-serif;
+  font-size: var(--text-body-sm);
+  font-weight: var(--font-weight-body-sm);
+  line-height: var(--leading-body-sm);
+  letter-spacing: normal;
+  font-stretch: 110%;
+  font-variation-settings: "wdth" 110;
+}
+
+@utility type-label-md {
+  font-family: var(--font-label-md), sans-serif;
+  font-size: var(--text-label-md);
+  font-weight: var(--font-weight-label-md);
+  line-height: var(--leading-label-md);
+  letter-spacing: var(--tracking-label-md);
+  font-stretch: 125%;
+  font-variation-settings: "wdth" 125;
+}
+
+@utility type-label-sm {
+  font-family: var(--font-label-sm), sans-serif;
+  font-size: var(--text-label-sm);
+  font-weight: var(--font-weight-label-sm);
+  line-height: var(--leading-label-sm);
+  letter-spacing: var(--tracking-label-sm);
+  font-stretch: 125%;
+  font-variation-settings: "wdth" 125;
+}
+
+@utility type-code-md {
+  font-family: var(--font-code-md), monospace;
+  font-size: var(--text-code-md);
+  font-weight: var(--font-weight-code-md);
+  line-height: var(--leading-code-md);
+  letter-spacing: normal;
+  font-stretch: 85%;
+  font-variation-settings: "wdth" 85;
+}
+
+@utility type-code-sm {
+  font-family: var(--font-code-sm), monospace;
+  font-size: var(--text-code-sm);
+  font-weight: var(--font-weight-code-sm);
+  line-height: var(--leading-code-sm);
+  letter-spacing: normal;
+  font-stretch: 85%;
+  font-variation-settings: "wdth" 85;
+}
+
+@utility type-hash-lg {
+  font-family: var(--font-hash-lg), monospace;
+  font-size: var(--text-hash-lg);
+  font-weight: var(--font-weight-hash-lg);
+  line-height: var(--leading-hash-lg);
+  letter-spacing: normal;
+  font-stretch: 112.5%;
+  font-variation-settings: "wdth" 112.5;
+}

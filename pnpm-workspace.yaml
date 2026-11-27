@@ -1,0 +1,52 @@
+packages:
+  - apps/web
+  - packages/api-types
+
+# Supply-chain guard: only resolve versions published at least 7 days ago.
+minimumReleaseAge: 10080
+
+# Approved exact pins (CLAUDE.md, 2026-11-27) that are younger than 7 days,
+# plus the lockstep packages each of them pins exactly. Only these exact
+# versions bypass the age check; every other package still has to be 7 days old.
+minimumReleaseAgeExclude:
+  - vite@8.4.0
+  - react-router@8.5.3
+  - "@tanstack/react-query@5.108.4"
+  - "@tanstack/query-core@5.108.4"
+  - vitest@5.1.2
+  - "@vitest/expect@5.1.2"
+  - "@vitest/mocker@5.1.2"
+  - "@vitest/pretty-format@5.1.2"
+  - "@vitest/runner@5.1.2"
+  - "@vitest/snapshot@5.1.2"
+  - "@vitest/spy@5.1.2"
+  - "@vitest/utils@5.1.2"
+  - typescript-eslint@8.74.0
+  - "@typescript-eslint/eslint-plugin@8.74.0"
+  - "@typescript-eslint/parser@8.74.0"
+  - "@typescript-eslint/project-service@8.74.0"
+  - "@typescript-eslint/scope-manager@8.74.0"
+  - "@typescript-eslint/tsconfig-utils@8.74.0"
+  - "@typescript-eslint/type-utils@8.74.0"
+  - "@typescript-eslint/types@8.74.0"
+  - "@typescript-eslint/typescript-estree@8.74.0"
+  - "@typescript-eslint/utils@8.74.0"
+  - "@typescript-eslint/visitor-keys@8.74.0"
+
+# ESLint's cache chain sits one patch below versions on infra/npm-denylist.txt
+# (file-entry-cache 11.1.6, flat-cache 6.1.24, cacheable 2.5.1,
+# @cacheable/memory 2.2.1, @cacheable/utils 2.5.1). Pin the known-good versions
+# so a re-resolution can never move onto them.
+overrides:
+  file-entry-cache: 11.1.5
+  flat-cache: 6.1.23
+  cacheable: 2.5.0
+  "@cacheable/memory": 2.2.0
+  "@cacheable/utils": 2.5.0
+
+# openapi-typescript 7.13.0 declares `typescript: ^5.x`; the workspace pins
+# TypeScript 6.0.3 (TypeScript 7 is ruled out by typescript-eslint 8).
+# Generation with 6.0.3 was verified on a throwaway OpenAPI document.
+peerDependencyRules:
+  allowedVersions:
+    openapi-typescript>typescript: 6.0.3

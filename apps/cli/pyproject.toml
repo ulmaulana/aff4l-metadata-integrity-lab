@@ -1,0 +1,19 @@
+[project]
+name = "coverage-cli"
+version = "1.0.0"
+description = "Command-line tool for AFF4-L Coverage Lab"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "coverage-core",
+    "typer==0.29.3",
+]
+
+[project.scripts]
+coverage-lab = "coverage_cli.main:app"
+
+[tool.uv.sources]
+coverage-core = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.11.21,<0.12"]
+build-backend = "uv_build"

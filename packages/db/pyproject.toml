@@ -1,0 +1,20 @@
+[project]
+name = "coverage-db"
+version = "1.0.0"
+description = "SQLModel models and Alembic migrations for AFF4-L Coverage Lab"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "coverage-core",
+    "sqlmodel==0.0.50",
+    "alembic==1.20.1",
+    "psycopg[binary,pool]==3.3.9",
+    "procrastinate==3.12.0",
+    "pydantic-settings==2.16.3",
+]
+
+[tool.uv.sources]
+coverage-core = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.11.21,<0.12"]
+build-backend = "uv_build"

@@ -1,0 +1,8 @@
+# Shell scripts, systemd units and the Caddyfile run on Linux; deploy.sh refuses
+# CRLF line endings anywhere under infra/.
+* text=auto
+infra/** text eol=lf
+*.sh text eol=lf
+*.ttf binary
+*.aff4 binary
+*.aff4l binary

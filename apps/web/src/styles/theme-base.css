@@ -1,0 +1,27 @@
+/*
+ * Removes Tailwind's default theme so only the DESIGN.md tokens exist: no default
+ * palette (no red or green), no default radii, shadows, blurs or fonts. The tokens
+ * themselves come from theme.generated.css, which is imported after this file.
+ *
+ * The few layout and motion values below are not tokens in the DESIGN.md front
+ * matter; they restate rules from its prose (4px spacing scale, motion timings).
+ */
+@theme {
+  --*: initial;
+
+  /* DESIGN.md "Layout": spacing follows a 4px scale. */
+  --spacing: 4px;
+
+  /* Viewport breakpoints. DESIGN.md targets 1280px and up (xl); the PRD requires 360px. */
+  --breakpoint-sm: 640px;
+  --breakpoint-md: 768px;
+  --breakpoint-lg: 1024px;
+  --breakpoint-xl: 1280px;
+
+  /* DESIGN.md "Motion": state changes 120ms ease-out; rows open 240ms, close 160ms. */
+  --default-transition-duration: 120ms;
+  --default-transition-timing-function: ease-out;
+  --ease-state: ease-out;
+  --ease-expand: cubic-bezier(0.2, 0, 0, 1);
+  --ease-collapse: cubic-bezier(0.3, 0, 1, 1);
+}

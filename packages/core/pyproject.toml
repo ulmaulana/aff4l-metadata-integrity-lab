@@ -1,0 +1,13 @@
+[project]
+name = "coverage-core"
+version = "1.0.0"
+description = "Domain library for AFF4-L Coverage Lab: builder, reference verifier, mutator, adapters, coverage"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "rdflib==7.6.0",
+    "cryptography==50.0.2",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.21,<0.12"]
+build-backend = "uv_build"

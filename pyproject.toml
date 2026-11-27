@@ -1,0 +1,75 @@
+[tool.uv.workspace]
+members = [
+    "packages/core",
+    "packages/db",
+    "apps/api",
+    "apps/cli",
+]
+
+[tool.uv]
+required-version = ">=0.11.21"
+
+# `alembic upgrade head` from the repository root (dev, CI and the migrate
+# unit) finds the migrations shipped inside coverage_db.
+[tool.alembic]
+script_location = "coverage_db:alembic"
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "ruff==0.17.6",
+    "mypy==2.4.1",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+src = ["packages/core/src", "packages/db/src", "apps/api/src", "apps/cli/src"]
+extend-exclude = ["apps/web", "packages/api-types", "node_modules", "tools"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "PTH", "N", "ANN"]
+# S603: subprocess calls always use argument lists; N818: exception names read as states
+ignore = ["S603", "N818"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["S101", "S105", "S106", "ANN"]
+"**/alembic/versions/*.py" = ["N999"]
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+warn_unreachable = true
+explicit_package_bases = true
+mypy_path = [
+    "packages/core/src",
+    "packages/db/src",
+    "apps/api/src",
+    "apps/cli/src",
+]
+exclude = [
+    "^apps/web/",
+    "^packages/api-types/",
+    "^node_modules/",
+    "^tools/",
+    "^infra/",
+    "/\\.venv/",
+    "^\\.venv/",
+]
+
+[[tool.mypy.overrides]]
+module = ["rdflib.*", "procrastinate.*"]
+follow_untyped_imports = true
+
+[tool.pytest.ini_options]
+addopts = ["--import-mode=importlib", "-ra", "--strict-markers"]
+testpaths = [
+    "packages/core/tests",
+    "packages/db/tests",
+    "apps/api/tests",
+    "apps/cli/tests",
+]
+markers = [
+    "openssl: needs the OpenSSL command line",
+    "postgres: needs a PostgreSQL server (COVERAGE_TEST_DATABASE_URL)",
+]

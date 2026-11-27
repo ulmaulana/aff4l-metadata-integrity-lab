@@ -1,0 +1,19 @@
+{
+  "name": "@coverage/api-types",
+  "private": true,
+  "type": "module",
+  "description": "TypeScript types generated from the API's OpenAPI schema. Never edit src/schema.d.ts by hand.",
+  "types": "./src/schema.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/schema.d.ts"
+    }
+  },
+  "scripts": {
+    "generate": "openapi-typescript ../../apps/api/openapi.json -o src/schema.d.ts"
+  },
+  "devDependencies": {
+    "openapi-typescript": "7.13.0",
+    "typescript": "6.0.3"
+  }
+}

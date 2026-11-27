@@ -1,0 +1,19 @@
+# Capability table of aff4-forensic 0.1.2 (crates.io), run through
+# tools/aff4-forensic-harness. Every value is from reading the crate source
+# (aff4-forensic 0.1.2 and its aff4 0.2.6 reader); no direct test has been run,
+# so confirmed stays false. Evidence per row: docs/verifiers/aff4-forensic-0.1.2.md
+verifier = "aff4-forensic"
+display_name = "aff4-forensic"
+version = "0.1.2"
+mode = "automated"
+confirmed = false
+source = "docs/verifiers/aff4-forensic-0.1.2.md"
+
+[protections]
+"primary_hash.sha256" = "not_supported"
+"primary_hash.sha512" = "not_supported"
+"secondary_hash.sha256" = "not_supported"
+"secondary_hash.sha512" = "not_supported"
+"signature.cms" = "not_supported"
+"signature.raw" = "not_supported"
+"stream_hash" = "not_supported"

@@ -1,0 +1,20 @@
+# Capability table of factum-rs 2.6.0, "Verify Container…" in the GUI (the
+# factum binary has no headless container verification, so mode is manual).
+# Every value is from reading the 2.6.0 vendored source release; no factum
+# binary has been run, so confirmed stays false.
+# Evidence per row, and the separate verify_container.py script: docs/verifiers/factum-rs-2.6.0.md
+verifier = "factum-rs"
+display_name = "factum-rs"
+version = "2.6.0"
+mode = "manual"
+confirmed = false
+source = "docs/verifiers/factum-rs-2.6.0.md"
+
+[protections]
+"primary_hash.sha256" = "supported"
+"primary_hash.sha512" = "supported"
+"secondary_hash.sha256" = "supported"
+"secondary_hash.sha512" = "supported"
+"signature.cms" = "not_supported"
+"signature.raw" = "not_supported"
+"stream_hash" = "supported"

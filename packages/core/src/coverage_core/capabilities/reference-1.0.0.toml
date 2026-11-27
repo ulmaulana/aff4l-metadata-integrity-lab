@@ -1,0 +1,18 @@
+# Capability table of the built-in reference verifier (PRD F4).
+# Confirmed by the unit tests in packages/core/tests/test_core_verifier.py,
+# which run every protection against a valid and a mutated container.
+verifier = "reference"
+display_name = "Reference verifier"
+version = "1.0.0"
+mode = "automated"
+confirmed = true
+source = "packages/core/src/coverage_core/verifier.py"
+
+[protections]
+"primary_hash.sha256" = "supported"
+"primary_hash.sha512" = "supported"
+"secondary_hash.sha256" = "supported"
+"secondary_hash.sha512" = "supported"
+"signature.cms" = "supported"
+"signature.raw" = "supported"
+"stream_hash" = "supported"

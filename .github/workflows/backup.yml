@@ -1,0 +1,82 @@
+# Nightly backup of the lab's database schema (PRD section 10, ADR 0005).
+#
+# pg_dump -Fc --schema=coverage through Supabase's session pooler (port 5432),
+# streamed through gpg --symmetric (AES256), so no unencrypted copy is written,
+# then read back with pg_restore --list and kept as a workflow artifact for 7
+# days. A failure fails the run (GitHub notifies about failed scheduled runs).
+# Restore procedure: docs/operations/backup-and-restore.md.
+#
+# Repository secrets (Settings > Secrets and variables > Actions):
+#   COVERAGE_BACKUP_DATABASE_URL  postgresql://coverage_app.<project-ref>@<pooler-host>:5432/postgres?sslmode=require
+#                                 (the session pooler; never the transaction pooler, port 6543)
+#   COVERAGE_BACKUP_PASSWORD      the coverage_app password (kept out of the URL)
+#   COVERAGE_BACKUP_PASSPHRASE    the encryption passphrase; keep a copy offline, a dump
+#                                 cannot be decrypted without it
+#
+# Third-party actions are pinned to full commit SHAs (resolved 2026-11-27).
+
+name: backup
+
+on:
+  schedule:
+    - cron: "41 2 * * *" # nightly, 02:41 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: PostgreSQL 17 client tools (PGDG, pinned signing key)
+        run: |
+          set -euo pipefail
+          source infra/ci/lib.sh
+          install_pgdg_packages postgresql-client-17
+
+      - name: Dump, encrypt and verify
+        env:
+          COVERAGE_BACKUP_DATABASE_URL: ${{ secrets.COVERAGE_BACKUP_DATABASE_URL }}
+          PGPASSWORD: ${{ secrets.COVERAGE_BACKUP_PASSWORD }}
+          COVERAGE_BACKUP_PASSPHRASE: ${{ secrets.COVERAGE_BACKUP_PASSPHRASE }}
+          COVERAGE_PG_BIN: /usr/lib/postgresql/17/bin
+        run: |
+          set -euo pipefail
+          for name in COVERAGE_BACKUP_DATABASE_URL PGPASSWORD COVERAGE_BACKUP_PASSPHRASE; do
+            if [ -z "${!name}" ]; then
+              echo "::error::repository secret for ${name} is not set"
+              exit 1
+            fi
+          done
+          case "$COVERAGE_BACKUP_DATABASE_URL" in
+            *:6543/*) echo "::error::use the session pooler (port 5432), not the transaction pooler"; exit 1 ;;
+          esac
+          file="coverage-$(date -u +%Y%m%dT%H%M%SZ).dump.gpg"
+          mkdir -p "$RUNNER_TEMP/backup"
+          bash infra/backup/backup.sh "$RUNNER_TEMP/backup/$file"
+          echo "BACKUP_FILE=$RUNNER_TEMP/backup/$file" >>"$GITHUB_ENV"
+          echo "BACKUP_NAME=$file" >>"$GITHUB_ENV"
+
+      - name: Keep the encrypted dump for 7 days
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.BACKUP_NAME }}
+          path: ${{ env.BACKUP_FILE }}
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Report a failed backup
+        if: failure()
+        run: echo "::error::The nightly backup failed; the previous dumps expire after 7 days. See docs/operations/backup-and-restore.md."

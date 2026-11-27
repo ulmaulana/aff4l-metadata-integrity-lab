@@ -1,0 +1,6 @@
+# aff4-forensic 0.1.2 and its aff4 0.2.6 reader declare rust-version 1.87
+# (aff4's meta.rs uses usize::is_multiple_of, stable since 1.87).
+[toolchain]
+channel = "1.87.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

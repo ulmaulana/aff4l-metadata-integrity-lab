@@ -1,0 +1,21 @@
+{
+  "name": "aff4l-coverage-lab",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.19.0",
+  "engines": {
+    "node": ">=24.21 <25",
+    "pnpm": "10.19.0"
+  },
+  "scripts": {
+    "deps:check": "node infra/scripts/check-npm-denylist.mjs",
+    "design:lint": "designmd lint docs/DESIGN.md",
+    "lint": "pnpm -r lint",
+    "typecheck": "pnpm -r typecheck",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "@google/design.md": "0.4.0",
+    "prettier": "3.10.1"
+  }
+}
