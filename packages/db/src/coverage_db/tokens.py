@@ -1,8 +1,10 @@
 """Opaque random tokens and their stored form.
 
-Session cookies, OAuth states and share links are 256-bit random tokens. Only
-their SHA-256 is stored, so a database dump cannot be replayed as a cookie or a
-link. A plain hash is sufficient because the tokens carry full entropy.
+Session cookies, CSRF tokens and share links are 256-bit random tokens. Only
+the SHA-256 of session and share tokens is stored, so a database dump cannot
+be replayed as a cookie or a link. A plain hash is sufficient because the
+tokens carry full entropy; passwords, which do not, are hashed with Argon2id
+instead (coverage_db.credentials).
 """
 
 import hashlib

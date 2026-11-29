@@ -2,10 +2,14 @@
 
 `process_batch` is the one code path behind `POST /api/internal/process`
 (Supabase pg_cron, every minute), `POST /api/run-sets/{id}/process` (an open
-run set page) and `python -m coverage_api.manage process-loop` (local use):
+run set page), `POST /api/runs/process` (a user's standalone runs) and
+`python -m coverage_api.manage process-loop` (local use). A page-triggered
+batch (`page_batch`) runs at most once at a time per run set or per user,
+under a transaction-scoped advisory try-lock; a second one returns at once.
 
-1. Runs left `running` by a batch that was cut off are queued once more, or
-   recorded as Error the second time (`coverage_db.runs.recover_stalled_runs`).
+1. Runs a batch lost (left `running` by a cut-off batch, or `queued` with a
+   job that failed, vanished or hangs) are queued once more, or recorded as
+   Error the second time (`coverage_db.runs.recover_stalled_runs`).
 2. Procrastinate's worker processes `coverage.execute_run` jobs in its
    non-waiting mode (it stops when no job is ready), with LISTEN/NOTIFY off,
    on its own short-lived connections, and is stopped gracefully when the time
@@ -34,16 +38,16 @@ from typing import Final
 
 import procrastinate
 from procrastinate.worker import Worker
-from sqlalchemy import Engine
+from sqlalchemy import ColumnElement, Engine
 from sqlmodel import Session, col
 
-from coverage_core.adapters.base import VerifierAdapter
+from coverage_api.context import ApiContext
+from coverage_core.adapters.base import AdapterOutcome, VerifierAdapter
 from coverage_core.limits import DEFAULT_LIMITS
 from coverage_core.runs import RunManifest, build_manifest, execute_run
-from coverage_core.adapters.base import AdapterOutcome
 from coverage_db.enums import RunStatus
 from coverage_db.models import Run
-from coverage_db.queue import EXECUTE_RUN, RunDeferrer
+from coverage_db.queue import EXECUTE_RUN, BatchScope, RunDeferrer, batch_lock, parse_queue
 from coverage_db.runs import (
     MAX_EXECUTING,
     ClaimedRun,
@@ -62,6 +66,8 @@ logger = logging.getLogger("coverage_api.processing")
 
 CONTAINER_LIMIT: Final = DEFAULT_LIMITS.max_container_bytes
 BATCH_CONCURRENCY: Final = 2
+PAGE_BUDGET_SECONDS: Final = 8.0
+"""Time budget of a batch a page triggers (the request waits for it)."""
 STALL_MARGIN: Final = dt.timedelta(minutes=2)
 """A run still `running` this long after the batch budget is considered cut off."""
 
@@ -202,23 +208,19 @@ def process_batch(
 
             def stop() -> None:
                 processor.report.stopped_by_budget = True
-                worker.stop()
+                worker.stop()  # type: ignore[no-untyped-call]  # unannotated in 3.12
 
             handle = asyncio.get_running_loop().call_later(budget_seconds, stop)
             try:
-                await worker.run()
+                await worker.run()  # type: ignore[no-untyped-call]  # unannotated in 3.12
             finally:
                 handle.cancel()
 
     asyncio.run(run(), loop_factory=_selector_loop)
     with Session(processor.engine) as session:
-        scope = (
-            col(Run.status) == RunStatus.QUEUED
-            if queues is None
-            else (col(Run.status) == RunStatus.QUEUED)
-            & col(Run.run_set_id).in_(_run_set_ids(queues))
+        processor.report.queued_remaining = sum(
+            status_counts(session, _queued_scope(queues)).values()
         )
-        processor.report.queued_remaining = sum(status_counts(session, scope).values())
     processor.report.duration_ms = int((time.monotonic() - started) * 1000)
     logger.info(
         "batch_processed",
@@ -233,10 +235,49 @@ def process_batch(
     return processor.report
 
 
-def _run_set_ids(queues: list[str]) -> list[int]:
-    ids: list[int] = []
+def _queued_scope(queues: list[str] | None) -> ColumnElement[bool]:
+    """Queued runs of the given queues (all queued runs for None)."""
+    queued = col(Run.status) == RunStatus.QUEUED
+    if queues is None:
+        return queued
+    run_sets: list[int] = []
+    users: list[int] = []
     for queue in queues:
-        _, _, number = queue.rpartition("-")
-        if number.isdigit():
-            ids.append(int(number))
-    return ids
+        parsed = parse_queue(queue)
+        if parsed is not None:
+            (run_sets if parsed[0] == "run_set" else users).append(parsed[1])
+    in_queues = col(Run.run_set_id).in_(run_sets) | (
+        col(Run.run_set_id).is_(None) & col(Run.owner_id).in_(users)
+    )
+    return queued & in_queues
+
+
+def run_batch(
+    context: ApiContext, *, budget_seconds: float, queues: list[str] | None = None
+) -> BatchReport:
+    """One batch with the application's engine, store, queue and adapters."""
+    processor = RunProcessor(
+        engine=context.engine,
+        store=context.store,
+        deferrer=context.deferrer,
+        adapters=context.adapters(),
+        clock=context.clock,
+    )
+    return process_batch(
+        processor, context.queue_app_factory(), budget_seconds=budget_seconds, queues=queues
+    )
+
+
+def page_batch(
+    context: ApiContext, scope: BatchScope, ident: int, queue: str
+) -> tuple[bool, BatchReport]:
+    """One short batch of one queue for a page, unless one already runs for it.
+
+    Returns (busy, report): busy is True, with an empty report, when another
+    page batch of the same run set or user holds the lock.
+    """
+    budget = min(PAGE_BUDGET_SECONDS, context.settings.process_budget_seconds)
+    with batch_lock(context.engine, scope, ident) as acquired:
+        if not acquired:
+            return True, BatchReport()
+        return False, run_batch(context, budget_seconds=budget, queues=[queue])

@@ -14,7 +14,6 @@ from sqlalchemy import delete, func
 from sqlmodel import Session, col, select
 
 from coverage_db.containers import attachment_paths_for_runs
-from coverage_db.enums import OAuthProvider
 from coverage_db.models import Mutation, Run, RunSet, ShareLink, User
 from coverage_db.paging import Page, clamp
 from coverage_db.storage import Files
@@ -89,11 +88,23 @@ def latest_demo_run_set(session: Session) -> RunSet | None:
         .join(User, col(User.id) == col(RunSet.owner_id))
         .where(
             col(RunSet.is_demo).is_(True),
-            col(User.provider) == OAuthProvider.SYSTEM,
+            col(User.is_system).is_(True),
             col(User.deleted_at).is_(None),
         )
         .order_by(col(RunSet.created_at).desc(), col(RunSet.id).desc())
     ).first()
+
+
+def demo_run_sets(session: Session) -> list[RunSet]:
+    """Every demonstration run set of the system account, newest first."""
+    return list(
+        session.exec(
+            select(RunSet)
+            .join(User, col(User.id) == col(RunSet.owner_id))
+            .where(col(RunSet.is_demo).is_(True), col(User.is_system).is_(True))
+            .order_by(col(RunSet.created_at).desc(), col(RunSet.id).desc())
+        ).all()
+    )
 
 
 def get_demo_run_set(session: Session, run_set_id: int) -> RunSet | None:
@@ -104,7 +115,7 @@ def get_demo_run_set(session: Session, run_set_id: int) -> RunSet | None:
         .where(
             RunSet.id == run_set_id,
             col(RunSet.is_demo).is_(True),
-            col(User.provider) == OAuthProvider.SYSTEM,
+            col(User.is_system).is_(True),
         )
     ).first()
 

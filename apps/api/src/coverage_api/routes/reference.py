@@ -15,6 +15,7 @@ from coverage_core.builder import sample_files
 from coverage_core.mutations import CATALOG
 from coverage_core.profile import Profile
 from coverage_core.spec import HashAlgorithm, SignatureForm
+from coverage_db.runs import runs_in_service
 
 router = APIRouter(prefix="/api", tags=["reference"], responses=COMMON_RESPONSES)
 
@@ -47,6 +48,7 @@ def list_verifiers(context: Context) -> schemas.VerifiersOut:
                 display_name=adapter.display_name,
                 version=adapter.version,
                 mode=adapter.mode,
+                runs_in_service=runs_in_service(adapter.key, adapter.mode),
                 capability_confirmed=table.confirmed,
                 capability_source=table.source,
                 protections={p.value: s for p, s in table.protections.items()},

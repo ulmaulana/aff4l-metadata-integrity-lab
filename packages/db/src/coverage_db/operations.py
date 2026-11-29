@@ -60,8 +60,8 @@ from coverage_db.runs import (
     store_manifest,
 )
 from coverage_db.sharing import add_run_set
-from coverage_db.storage import Files
-from coverage_db.uploads import remove_pending_upload
+from coverage_db.storage import FileKind, Files
+from coverage_db.uploads import complete_pending_upload
 
 CONTAINER_LIMIT = DEFAULT_LIMITS.max_container_bytes
 
@@ -95,15 +95,17 @@ def store_upload(
     now: dt.datetime,
     quota: QuotaLimits | None,
     stored_key: str | None = None,
+    upload_id: int | None = None,
 ) -> Container:
     """Validate an uploaded container in memory and record it for 14 days.
 
-    `stored_key` names the object the browser uploaded (the data was read from
-    it); without it the data is written to the store (seeding, tests).
+    `stored_key` names the object the data was read from (the copy of a
+    completed upload, whose `upload_id` reservation the data replaces);
+    without it the data is written to the store (seeding, tests).
     """
     parsed = read_container(data)
     if quota is not None:
-        check_storage(session, owner_id, len(data), quota)
+        check_storage(session, owner_id, len(data), quota, exclude_upload_id=upload_id)
     return add_container(
         session,
         files,
@@ -127,15 +129,19 @@ def complete_upload(
     now: dt.datetime,
     quota: QuotaLimits | None,
 ) -> Container:
-    """Read an uploaded object into memory, validate it and record it (F3).
+    """Record a completed container upload (F3).
 
-    Raises ObjectMissing when nothing was uploaded, and ContainerRejected or
-    QuotaExceeded when the object is refused; the caller then deletes the
-    object with `reject_upload`.
+    The uploaded object is first copied inside the store to a fresh key, which
+    no signed URL can write; the copy is read into memory, validated and
+    recorded, and the object under the upload key is deleted after the commit.
+    Raises ObjectMissing when nothing was uploaded, and ContainerRejected,
+    QuotaExceeded or ObjectTooLarge when the copy is refused (the transaction
+    then fails and the copy is removed; the caller then calls `reject_upload`).
     """
     if upload.purpose is not UploadPurpose.CONTAINER:
         raise OperationError("This upload is not a container upload.")
-    data = files.store.get(upload.object_key, max_bytes=min(upload.max_bytes, CONTAINER_LIMIT))
+    key = files.copy(upload.object_key, upload.owner_id, FileKind.CONTAINER)
+    data = files.store.get(key, max_bytes=min(upload.max_bytes, CONTAINER_LIMIT))
     container = store_upload(
         session,
         files,
@@ -144,15 +150,20 @@ def complete_upload(
         display_name=upload.display_name or "uploaded container",
         now=now,
         quota=quota,
-        stored_key=upload.object_key,
+        stored_key=key,
+        upload_id=upload.id,
     )
-    remove_pending_upload(session, upload)
+    complete_pending_upload(session, upload, now)
+    files.remove_after_commit([upload.object_key])
     return container
 
 
-def reject_upload(session: Session, files: Files, upload: PendingUpload) -> None:
-    """Forget a refused upload and delete its object after the commit."""
-    remove_pending_upload(session, upload)
+def reject_upload(session: Session, files: Files, upload: PendingUpload, now: dt.datetime) -> None:
+    """Mark a refused upload used and delete its object after the commit.
+
+    The row stays until the signed URL expires (see coverage_db.uploads).
+    """
+    complete_pending_upload(session, upload, now)
     files.remove_after_commit([upload.object_key])
 
 
@@ -301,8 +312,12 @@ def rerun(
     adapter: VerifierAdapter,
     now: dt.datetime,
     quota: QuotaLimits | None,
+    share_link_id: int | None = None,
 ) -> Run:
-    """A new run of the same mutation and verifier, in the same run set (F7)."""
+    """A new run of the same mutation and verifier, in the same run set (F7).
+
+    `share_link_id` marks an examiner's re-run started through a share link.
+    """
     mutation = session.get(Mutation, run.mutation_id)
     if mutation is None or mutation.owner_id != run.owner_id:
         raise OperationError("The mutation of this run no longer exists.")
@@ -317,6 +332,7 @@ def rerun(
         now=now,
         run_set_id=run.run_set_id,
         rerun_of_id=run.id,
+        share_link_id=share_link_id,
     )
     promote_pending_runs(
         session, defer, requested_by_id, now, limit=(quota or DEFAULT_QUOTAS).queued_jobs
@@ -486,7 +502,14 @@ class ManualEvidence:
     data: bytes
     content_type: str
     upload: PendingUpload | None = None
-    """The pending upload whose object holds the data (the object is kept)."""
+    """The pending upload the data came from."""
+    stored_key: str | None = None
+    """The fresh copy of the upload that holds the data (see `copy_evidence`)."""
+
+
+def copy_evidence(files: Files, upload: PendingUpload) -> str:
+    """Copy an uploaded screenshot or log to a fresh key no signed URL can write."""
+    return files.copy(upload.object_key, upload.owner_id, FileKind.ATTACHMENT)
 
 
 def record_manual_result(
@@ -512,7 +535,13 @@ def record_manual_result(
     _, mutated = mutation_containers(session, mutation)
     evidence_sha256 = hashlib.sha256(evidence.data).hexdigest() if evidence else None
     if evidence is not None and quota is not None:
-        check_storage(session, recorder_id, len(evidence.data), quota)
+        check_storage(
+            session,
+            recorder_id,
+            len(evidence.data),
+            quota,
+            exclude_upload_id=evidence.upload.id if evidence.upload else None,
+        )
     manifest = record_manual_run(
         adapter,
         Recipe.from_dict(mutation.recipe),
@@ -535,8 +564,9 @@ def record_manual_result(
             sha256=evidence_sha256,
             content_type=evidence.content_type,
             now=now,
-            stored_key=evidence.upload.object_key if evidence.upload else None,
+            stored_key=evidence.stored_key,
         )
         if evidence.upload is not None:
-            remove_pending_upload(session, evidence.upload)
+            complete_pending_upload(session, evidence.upload, now)
+            files.remove_after_commit([evidence.upload.object_key])
     return manifest

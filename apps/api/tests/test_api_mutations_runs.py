@@ -1,3 +1,4 @@
+import hashlib
 from collections.abc import Callable
 from typing import Any
 
@@ -6,6 +7,7 @@ from sqlalchemy import text
 from sqlmodel import Session
 
 from coverage_api.testing import Browser
+from coverage_db.storage import LocalObjectStore
 
 pytestmark = pytest.mark.postgres
 
@@ -64,6 +66,14 @@ def test_diff_members_and_hash_impact_of_a_mutation(alice: Browser, cms_bytes: b
     members = alice.get(f"/api/mutations/{mutation['id']}/members").json()["members"]
     changed = [member["name"] for member in members if member["status"] != "unchanged"]
     assert changed == ["information.turtle"]
+    by_name = {member["name"]: member for member in members}
+    assert by_name["information.turtle"]["role"] == "primary_metadata"
+    assert by_name["information.turtle"]["turtle"] is True
+    assert by_name["information.turtle.hashes"]["role"] == "hash_file"
+    assert by_name["information.turtle.sig"]["role"] == "signature"
+    assert by_name["information.turtle.sig"]["turtle"] is False
+    turtle = {member["name"] for member in members if member["turtle"]}
+    assert turtle <= {name for name in by_name if name.startswith("information.turtle")}
     diff = alice.get(
         f"/api/mutations/{mutation['id']}/diff", params={"member": "information.turtle"}
     ).json()
@@ -79,6 +89,16 @@ def test_diff_members_and_hash_impact_of_a_mutation(alice: Browser, cms_bytes: b
     sha256 = next(item for item in primary if item["algorithm"] == "sha256")
     assert len(sha256["recorded_bits"]) == 256
     assert sha256["differing_count"] == len(sha256["differing_bits"]) > 0
+
+
+def test_removed_members_keep_their_role_from_the_source(alice: Browser, cms_bytes: bytes) -> None:
+    source = alice.upload(cms_bytes)
+    mutation = create_mutation(alice, source["id"], "M6", [])["mutation"]
+    members = alice.get(f"/api/mutations/{mutation['id']}/members").json()["members"]
+    (removed,) = [member for member in members if member["status"] == "removed"]
+    assert removed["name"] == "information.turtle.hashes"
+    assert removed["role"] == "hash_file"
+    assert removed["turtle"] is True
 
 
 def test_value_edit_with_a_chosen_field_and_value(alice: Browser, cms_bytes: bytes) -> None:
@@ -139,55 +159,152 @@ def test_unknown_verifier_is_refused(alice: Browser, cms_bytes: bytes) -> None:
     assert alice.get("/api/mutations").json()["total"] == 0
 
 
+def start_evidence(
+    browser: Browser, run_id: int, name: str, data: bytes, content_type: str
+) -> dict[str, Any]:
+    response = browser.post(
+        f"/api/runs/{run_id}/evidence-uploads",
+        json={"file_name": name, "size": len(data), "content_type": content_type},
+    )
+    assert response.status_code == 201, response.text
+    ticket: dict[str, Any] = response.json()
+    assert ticket["upload_url"].startswith("/api/storage/local/")
+    assert ticket["max_bytes"] == 5 * 1024 * 1024
+    assert browser.send_to_signed_url(ticket, data).status_code == 204
+    return ticket
+
+
 def test_manual_run_records_verdict_version_note_and_evidence(
-    alice: Browser, cms_bytes: bytes
+    alice: Browser, cms_bytes: bytes, store: LocalObjectStore
 ) -> None:
     source = alice.upload(cms_bytes)
-    (run,) = create_mutation(alice, source["id"], "M7", ["fixture-manual"])["runs"]
+    (run,) = create_mutation(alice, source["id"], "M5", ["factum-rs"])["runs"]
     assert run["status"] == "awaiting_manual"
     assert run["manual"] is True
+    ticket = start_evidence(alice, run["id"], "screen.png", PNG, "image/png")
     response = alice.post(
         f"/api/runs/{run['id']}/manual-result",
-        data={"verdict": "valid", "tool_version": "Fixture 0.0.1", "note": "Shown as valid."},
-        files={"evidence": ("screen.png", PNG, "image/png")},
+        json={
+            "verdict": "valid",
+            "tool_version": "2.6.0",
+            "note": "Shown as valid.",
+            "evidence_upload_id": ticket["upload_id"],
+        },
     )
     assert response.status_code == 200, response.text
     detail = response.json()
     assert detail["status"] == "finished"
     assert detail["result"] == "missed"
     assert detail["manifest"]["manual"] is True
-    assert detail["manifest"]["details"]["tool_version"] == "Fixture 0.0.1"
+    assert detail["manifest"]["details"]["tool_version"] == "2.6.0"
+    assert detail["manifest"]["details"]["evidence_sha256"] == hashlib.sha256(PNG).hexdigest()
     assert detail["attachment"]["content_type"] == "image/png"
-    download = alice.get(f"/api/runs/{run['id']}/attachment")
-    assert download.content == PNG
+    attachment = alice.get(f"/api/runs/{run['id']}/attachment").json()
+    assert attachment["file_name"] == f"run-{run['id']}-evidence.png"
+    assert alice.get(attachment["url"]).content == PNG
     again = alice.post(
-        f"/api/runs/{run['id']}/manual-result", data={"verdict": "valid", "tool_version": "1"}
+        f"/api/runs/{run['id']}/manual-result", json={"verdict": "valid", "tool_version": "1"}
     )
     assert again.status_code == 409
+    reused = alice.post(
+        f"/api/runs/{run['id']}/evidence-uploads",
+        json={"file_name": "x.png", "size": 10, "content_type": "image/png"},
+    )
+    assert reused.status_code == 409  # the run no longer waits for a result
+    assert len([item for item in store.list_objects() if item.key.endswith(".bin")]) == 1
+
+
+def test_manual_run_without_evidence_and_with_an_unsupported_protection(
+    alice: Browser, cms_bytes: bytes
+) -> None:
+    source = alice.upload(cms_bytes)
+    (run,) = create_mutation(alice, source["id"], "M5", ["gemino"])["runs"]
+    response = alice.post(
+        f"/api/runs/{run['id']}/manual-result",
+        json={"verdict": "valid", "tool_version": "2.11.0"},
+    )
+    assert response.status_code == 200, response.text
+    detail = response.json()
+    assert detail["result"] == "not_supported"  # Gemino 2.11.0 checks no metadata hash
+    assert detail["attachment"] is None
+    assert alice.get(f"/api/runs/{run['id']}/attachment").status_code == 404
 
 
 @pytest.mark.parametrize(
     ("name", "content", "media_type"),
     [
         ("shot.png", b"not really a png", "image/png"),
-        ("shot.gif", b"GIF89a....", "image/gif"),
+        ("shot.jpg", PNG, "image/jpeg"),
         ("log.txt", b"\xff\xfe\x00binary", "text/plain"),
-        ("page.html", b"<script>", "text/html"),
     ],
 )
-def test_manual_evidence_must_be_png_jpeg_or_text(
-    alice: Browser, cms_bytes: bytes, name: str, content: bytes, media_type: str
+def test_manual_evidence_content_must_match_png_jpeg_or_text(
+    alice: Browser,
+    cms_bytes: bytes,
+    store: LocalObjectStore,
+    name: str,
+    content: bytes,
+    media_type: str,
 ) -> None:
     source = alice.upload(cms_bytes)
-    (run,) = create_mutation(alice, source["id"], "M7", ["fixture-manual"])["runs"]
+    (run,) = create_mutation(alice, source["id"], "M5", ["factum-rs"])["runs"]
+    ticket = start_evidence(alice, run["id"], name, content, media_type)
     response = alice.post(
         f"/api/runs/{run['id']}/manual-result",
-        data={"verdict": "invalid", "tool_version": "1"},
-        files={"evidence": (name, content, media_type)},
+        json={"verdict": "invalid", "tool_version": "1", "evidence_upload_id": ticket["upload_id"]},
     )
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "unsupported_evidence"
     assert alice.get(f"/api/runs/{run['id']}").json()["status"] == "awaiting_manual"
+    assert [item for item in store.list_objects() if item.key.endswith(".bin")] == []
+
+
+@pytest.mark.parametrize("media_type", ["image/gif", "text/html", "application/pdf"])
+def test_evidence_uploads_accept_only_png_jpeg_or_text(
+    alice: Browser, cms_bytes: bytes, media_type: str
+) -> None:
+    source = alice.upload(cms_bytes)
+    (run,) = create_mutation(alice, source["id"], "M5", ["factum-rs"])["runs"]
+    response = alice.post(
+        f"/api/runs/{run['id']}/evidence-uploads",
+        json={"file_name": "x", "size": 10, "content_type": media_type},
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_request"
+
+
+def test_evidence_above_5_mb_is_refused(alice: Browser, cms_bytes: bytes) -> None:
+    source = alice.upload(cms_bytes)
+    (run,) = create_mutation(alice, source["id"], "M5", ["factum-rs"])["runs"]
+    response = alice.post(
+        f"/api/runs/{run['id']}/evidence-uploads",
+        json={"file_name": "x.png", "size": 5 * 1024 * 1024 + 1, "content_type": "image/png"},
+    )
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "upload_too_large"
+
+
+def test_evidence_upload_belongs_to_its_run(alice: Browser, cms_bytes: bytes) -> None:
+    source = alice.upload(cms_bytes)
+    first, second = create_mutation(alice, source["id"], "M5", ["factum-rs", "gemino"])["runs"]
+    ticket = start_evidence(alice, first["id"], "shot.png", PNG, "image/png")
+    response = alice.post(
+        f"/api/runs/{second['id']}/manual-result",
+        json={"verdict": "valid", "tool_version": "1", "evidence_upload_id": ticket["upload_id"]},
+    )
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "not_found"
+    unsent = alice.post(
+        f"/api/runs/{first['id']}/evidence-uploads",
+        json={"file_name": "shot.png", "size": len(PNG), "content_type": "image/png"},
+    ).json()
+    early = alice.post(
+        f"/api/runs/{first['id']}/manual-result",
+        json={"verdict": "valid", "tool_version": "1", "evidence_upload_id": unsent["upload_id"]},
+    )
+    assert early.status_code == 409
+    assert early.json()["error"]["code"] == "upload_missing"
+    assert alice.get(f"/api/runs/{first['id']}").json()["status"] == "awaiting_manual"
 
 
 def test_manual_result_cannot_be_recorded_for_an_automated_run(
@@ -196,9 +313,10 @@ def test_manual_result_cannot_be_recorded_for_an_automated_run(
     source = alice.upload(cms_bytes)
     (run,) = create_mutation(alice, source["id"], "M1", ["reference"])["runs"]
     response = alice.post(
-        f"/api/runs/{run['id']}/manual-result", data={"verdict": "valid", "tool_version": "1"}
+        f"/api/runs/{run['id']}/manual-result", json={"verdict": "valid", "tool_version": "1"}
     )
     assert response.status_code == 409
+    assert response.json()["error"]["code"] == "run_state"
 
 
 def test_rerun_and_run_filters(alice: Browser, cms_bytes: bytes, worker: Callable[[], int]) -> None:
@@ -274,3 +392,50 @@ def test_mutation_added_to_a_run_set_must_use_its_source(
     assert refused.json()["error"]["code"] == "run_set_source_mismatch"
     added = create_mutation(alice, cms["id"], "M1", ["reference"], run_set_id=run_set["id"])
     assert added["runs"][0]["run_set_id"] == run_set["id"]
+
+
+def test_run_lists_carry_sandboxed_imported_manual_and_filter_by_baseline(
+    alice: Browser, cms_bytes: bytes, worker: Callable[[], int]
+) -> None:
+    source = alice.upload(cms_bytes)
+    (baseline,) = create_mutation(alice, source["id"], "M12", ["reference"])["runs"]
+    (manual,) = create_mutation(alice, source["id"], "M5", ["gemino"])["runs"]
+    assert baseline["sandboxed"] is None  # no manifest yet
+    worker()
+    items = {item["id"]: item for item in alice.get("/api/runs").json()["items"]}
+    assert items[baseline["id"]]["sandboxed"] is False  # in-process in the service
+    assert (items[baseline["id"]]["imported"], items[baseline["id"]]["manual"]) == (False, False)
+    assert items[manual["id"]]["manual"] is True
+    assert items[manual["id"]]["sandboxed"] is None
+    valid = alice.get("/api/runs", params={"baseline_verdict": "valid"}).json()
+    assert [item["id"] for item in valid["items"]] == [baseline["id"]]
+    assert alice.get("/api/runs", params={"baseline_verdict": "invalid"}).json()["total"] == 0
+
+
+def test_a_user_processes_only_their_own_standalone_runs(
+    alice: Browser, bob: Browser, cms_bytes: bytes, worker: Callable[[], int]
+) -> None:
+    mine = alice.upload(cms_bytes)
+    theirs = bob.upload(cms_bytes)
+    (alice_run,) = create_mutation(alice, mine["id"], "M1", ["reference"])["runs"]
+    (bob_run,) = create_mutation(bob, theirs["id"], "M1", ["reference"])["runs"]
+    in_set = alice.post(
+        "/api/run-sets",
+        json={
+            "name": "Not standalone",
+            "sources": [{"signature_form": "cms", "container_id": mine["id"]}],
+            "profiles": [{"hash_algorithm": "sha256", "signature_form": "cms"}],
+            "mutations": ["M12"],
+            "verifiers": ["reference"],
+        },
+    ).json()
+    response = alice.post("/api/runs/process")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["busy"] is False
+    assert body["batch"]["executed"] == 1
+    assert body["batch"]["queued_remaining"] == 0
+    assert alice.get(f"/api/runs/{alice_run['id']}").json()["status"] == "finished"
+    assert bob.get(f"/api/runs/{bob_run['id']}").json()["status"] == "queued"
+    assert alice.get(f"/api/run-sets/{in_set['id']}").json()["status_counts"] == {"queued": 1}
+    assert worker() == 2

@@ -18,6 +18,11 @@ is reserved for the erasure ledger (coverage_db.erasure):
 `Files` ties object writes to a database transaction: objects written inside
 a failed transaction are removed, and objects of deleted rows are removed only
 after the deleting transaction commits.
+
+An upload is never used under the key its signed URL can write: on completion
+the object is copied inside the store to a fresh key (`Files.copy`), the copy
+is validated and recorded, and the upload key is deleted, so a signed URL that
+is still valid cannot replace the validated object.
 """
 
 import base64
@@ -124,6 +129,9 @@ class ObjectStore(Protocol):
     def delete(self, keys: Sequence[str]) -> None:
         """Remove objects; missing ones are not an error."""
 
+    def copy(self, source: str, target: str) -> None:
+        """Copy an object to a new key inside the store; ObjectMissing if there is none."""
+
     def signed_upload(
         self, key: str, *, content_type: str, max_bytes: int, expires_in: dt.timedelta
     ) -> SignedRequest:
@@ -208,6 +216,16 @@ class LocalObjectStore:
 
     def exists(self, key: str) -> bool:
         return self.path(key).is_file()
+
+    def copy(self, source: str, target: str) -> None:
+        origin = self.path(source)
+        try:
+            data = origin.read_bytes()
+        except FileNotFoundError as error:
+            raise ObjectMissing("the object does not exist") from error
+        except OSError as error:
+            raise StorageError(f"reading an object failed: {error.strerror}") from error
+        self.put(target, data, "application/octet-stream")
 
     def delete(self, keys: Sequence[str]) -> None:
         for key in keys:
@@ -309,6 +327,13 @@ class Files:
     def write(self, owner_id: int, data: bytes, kind: FileKind, content_type: str) -> str:
         key = new_key(owner_id, kind)
         self.store.put(key, data, content_type)
+        self.written.append(key)
+        return key
+
+    def copy(self, source: str, owner_id: int, kind: FileKind) -> str:
+        """Copy an uploaded object to a fresh key (removed again if the transaction fails)."""
+        key = new_key(owner_id, kind)
+        self.store.copy(source, key)
         self.written.append(key)
         return key
 

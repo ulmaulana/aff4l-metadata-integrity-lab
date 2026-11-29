@@ -28,4 +28,9 @@ alter default privileges for role coverage_app revoke execute on functions from 
 alter default privileges for role coverage_app in schema coverage revoke all on tables from public;
 alter default privileges for role coverage_app in schema coverage revoke all on sequences from public;
 
+-- The api also sets search_path in the connection's startup options. If the
+-- pooler does not pass those through, this role default keeps queries in the
+-- lab's schema instead of failing (PRD section 12).
+alter role coverage_app set search_path = coverage;
+
 revoke coverage_app from postgres;

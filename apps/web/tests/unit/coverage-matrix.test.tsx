@@ -4,14 +4,20 @@ import { describe, expect, it } from "vitest";
 import type { MatrixCellOut } from "../../src/api/types";
 import {
   CoverageMatrix,
+  notCountedReason,
   type CoverageMatrixData,
 } from "../../src/components/coverage/CoverageMatrix";
 
 // Fixture matrix in the shape of the API's MatrixOut, not research results.
 // The summaries are written as the API would send them; the component must
 // render them as given and never recompute them.
-function cell(overrides: Partial<MatrixCellOut> & Pick<MatrixCellOut, "mutation" | "verifier">) {
+function cell(
+  overrides: Partial<MatrixCellOut> & Pick<MatrixCellOut, "mutation" | "verifier">,
+): MatrixCellOut {
   return {
+    status: "finished",
+    source_digest: "c0".repeat(32), // fixture digest, not a real container
+    imported: false,
     run_id: null,
     result: null,
     baseline_verdict: null,
@@ -19,14 +25,14 @@ function cell(overrides: Partial<MatrixCellOut> & Pick<MatrixCellOut, "mutation"
     capability_confirmed: true,
     finished_at: null,
     ...overrides,
-  } satisfies MatrixCellOut;
+  };
 }
 
 const matrix: CoverageMatrixData = {
   rows: ["M1", "M3", "M7", "M12"],
   columns: [
-    { key: "reference", display_name: "reference verifier" },
-    { key: "gemino", display_name: "Gemino" },
+    { key: "reference", display_name: "reference verifier", version: "0.1.0" },
+    { key: "gemino", display_name: "Gemino", version: "2.11.0" },
   ],
   cells: [
     cell({ mutation: "M1", verifier: "reference", run_id: 11, result: "detected" }),
@@ -80,11 +86,6 @@ const matrix: CoverageMatrixData = {
   supported_total: 9,
 };
 
-const verifiers = [
-  { key: "reference", version: "0.1.0" },
-  { key: "gemino", version: "2.11.0" },
-];
-
 const mutationTitles = {
   M1: "Edit a value in primary metadata",
   M3: "Edit a value in secondary metadata",
@@ -98,7 +99,6 @@ function renderMatrix(withLinks = true) {
       <CoverageMatrix
         caption="Coverage matrix, SHA-256, detached CMS"
         matrix={matrix}
-        verifiers={verifiers}
         mutationTitles={mutationTitles}
         {...(withLinks ? { runHref: (runId: number) => `/runs/${String(runId)}` } : {})}
       />
@@ -135,6 +135,54 @@ describe("CoverageMatrix", () => {
     expect(unconfirmed.querySelector('[data-flag="unconfirmed"]')).not.toBeNull();
   });
 
+  it("adds imported to the name of an imported run and draws its flag", () => {
+    render(
+      <MemoryRouter>
+        <CoverageMatrix
+          caption="Coverage matrix, SHA-256, detached CMS"
+          matrix={{
+            ...matrix,
+            cells: matrix.cells.map((item) =>
+              item.run_id === 11 ? { ...item, imported: true } : item,
+            ),
+          }}
+          mutationTitles={mutationTitles}
+          runHref={(runId: number) => `/runs/${String(runId)}`}
+        />
+      </MemoryRouter>,
+    );
+    const imported = screen.getByRole("link", {
+      name: "M1 × reference verifier 0.1.0: Detected, imported",
+    });
+    expect(imported.querySelector('[data-flag="imported"]')).not.toBeNull();
+    const local = screen.getByRole("link", { name: "M3 × reference verifier 0.1.0: Missed" });
+    expect(local.querySelector('[data-flag="imported"]')).toBeNull();
+  });
+
+  it("marks the cell of the open run as the current one", () => {
+    render(
+      <MemoryRouter>
+        <CoverageMatrix
+          caption="Coverage matrix, SHA-256, detached CMS"
+          matrix={matrix}
+          mutationTitles={mutationTitles}
+          runHref={(runId: number) => `/runs/${String(runId)}`}
+          selectedRunId={12}
+        />
+      </MemoryRouter>,
+    );
+    expect(
+      screen
+        .getByRole("link", { name: "M3 × reference verifier 0.1.0: Missed" })
+        .getAttribute("aria-current"),
+    ).toBe("true");
+    expect(
+      screen
+        .getByRole("link", { name: "M1 × reference verifier 0.1.0: Detected" })
+        .getAttribute("aria-current"),
+    ).toBeNull();
+  });
+
   it("marks every cell of a verifier whose baseline is not Valid as not counted", () => {
     renderMatrix();
     const cellLink = screen.getByRole("link", {
@@ -162,6 +210,53 @@ describe("CoverageMatrix", () => {
         name: "M7 × Gemino 2.11.0: No result yet, not counted (Baseline Invalid)",
       }),
     ).toBeDefined();
+  });
+
+  it("draws queued and running cells with their own marks and names every waiting status", () => {
+    render(
+      <MemoryRouter>
+        <CoverageMatrix
+          caption="Coverage matrix, SHA-256, detached CMS"
+          matrix={{
+            ...matrix,
+            cells: [
+              ...matrix.cells.filter((item) => item.verifier === "reference"),
+              cell({ mutation: "M1", verifier: "gemino", run_id: 31, status: "queued" }),
+              cell({ mutation: "M3", verifier: "gemino", run_id: 32, status: "running" }),
+              cell({ mutation: "M7", verifier: "gemino", run_id: 33, status: "pending" }),
+              cell({ mutation: "M12", verifier: "gemino", run_id: 34, status: "awaiting_manual" }),
+            ],
+          }}
+          mutationTitles={mutationTitles}
+          runHref={(runId: number) => `/runs/${String(runId)}`}
+        />
+      </MemoryRouter>,
+    );
+    const queued = screen.getByRole("link", {
+      name: "M1 × Gemino 2.11.0: Queued, not counted (Baseline Invalid)",
+    });
+    expect(queued.querySelector('[data-status="queued"]')).not.toBeNull();
+    expect(queued.textContent).toBe("");
+    const running = screen.getByRole("link", {
+      name: "M3 × Gemino 2.11.0: Running, not counted (Baseline Invalid)",
+    });
+    expect(running.querySelector('[data-status="running"]')).not.toBeNull();
+    // Waiting for a queue slot is still waiting: the queued mark, with its own words.
+    const pending = screen.getByRole("link", {
+      name: "M7 × Gemino 2.11.0: Waiting for a queue slot, not counted (Baseline Invalid)",
+    });
+    expect(pending.querySelector('[data-status="queued"]')).not.toBeNull();
+    // A run that waits for a manual result has no mark yet, only its words.
+    const manual = screen.getByRole("link", {
+      name: "M12 × Gemino 2.11.0: Awaiting manual result",
+    });
+    expect(manual.querySelector("[data-status]")).toBeNull();
+    // Finished cells keep their result marks.
+    expect(
+      screen
+        .getByRole("link", { name: "M1 × reference verifier 0.1.0: Detected" })
+        .querySelector('[data-status="detected"]'),
+    ).not.toBeNull();
   });
 
   it("renders the server's summaries as given", () => {
@@ -215,6 +310,12 @@ describe("CoverageMatrix", () => {
         .getAllByRole("listitem")
         .map((item) => item.textContent),
     ).toEqual(["Validbaseline", "Invalidbaseline", "Errorbaseline"]);
+    const waiting = screen.getByRole("list", { name: "Runs without a result yet" });
+    expect(
+      within(waiting)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Queued", "Running"]);
     const flags = screen.getByRole("list", { name: "Cell flags" });
     expect(
       within(flags)
@@ -222,9 +323,70 @@ describe("CoverageMatrix", () => {
         .map((item) => item.textContent),
     ).toEqual([
       "Manually recorded",
+      "Imported from a manifest",
       "Capability unconfirmed",
       "Not counted: the baseline is not Valid",
     ]);
+  });
+
+  it("puts the legend directly above the matrix", () => {
+    renderMatrix();
+    const legend = screen.getByText("Legend");
+    const results = screen.getByRole("list", { name: "Results" });
+    const table = screen.getByRole("table");
+    expect(legend.compareDocumentPosition(results) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(results.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  });
+
+  it("says in words what a column waits for when every run of it waits", () => {
+    render(
+      <MemoryRouter>
+        <CoverageMatrix
+          caption="Coverage matrix, SHA-256, detached CMS"
+          matrix={{
+            ...matrix,
+            cells: [
+              ...matrix.cells.filter((item) => item.verifier === "reference"),
+              cell({ mutation: "M1", verifier: "gemino", run_id: 41, status: "awaiting_manual" }),
+              cell({ mutation: "M3", verifier: "gemino", run_id: 42, status: "awaiting_manual" }),
+              cell({ mutation: "M12", verifier: "gemino", run_id: 44, status: "awaiting_manual" }),
+            ],
+            column_summaries: [
+              ...matrix.column_summaries.filter((summary) => summary.verifier === "reference"),
+              {
+                verifier: "gemino",
+                baseline_verdict: null,
+                counts: false,
+                detected: 0,
+                missed: 0,
+                errors: 0,
+                not_supported: 0,
+                supported: 0,
+              },
+            ],
+          }}
+          mutationTitles={mutationTitles}
+          runHref={(runId: number) => `/runs/${String(runId)}`}
+        />
+      </MemoryRouter>,
+    );
+    const headers = screen.getAllByRole("columnheader").map((header) => header.textContent);
+    expect(headers[2]).toBe("Gemino2.11.0Waiting for manual results");
+    const coverageRow = screen.getByRole("rowheader", { name: /^Coverage/ }).closest("tr");
+    expect(
+      within(coverageRow as HTMLElement)
+        .getAllByRole("cell")
+        .map((tableCell) => tableCell.textContent)[1],
+    ).toBe("Not countedWaiting for manual results");
+    expect(
+      screen.getByRole("link", {
+        name: "M1 × Gemino 2.11.0: Awaiting manual result, not counted (Waiting for manual results)",
+      }),
+    ).toBeDefined();
   });
 
   it("pairs every dark hairline with a light one below it", () => {
@@ -234,5 +396,39 @@ describe("CoverageMatrix", () => {
     for (const footerCell of table.querySelectorAll("tfoot td, tfoot th")) {
       expect(footerCell.className).toContain("border-t-hairline-light");
     }
+  });
+});
+
+describe("notCountedReason", () => {
+  const counted = { baseline_verdict: null } as const;
+
+  it("names the baseline verdict when there is one", () => {
+    expect(notCountedReason({ baseline_verdict: "error" }, [{ status: "finished" }])).toEqual({
+      waiting: false,
+      text: "Baseline Error",
+    });
+  });
+
+  it("says what every run of the column waits for", () => {
+    expect(
+      notCountedReason(counted, [{ status: "awaiting_manual" }, { status: "awaiting_import" }]),
+    ).toEqual({ waiting: true, text: "Waiting for manual results and imported results" });
+    expect(
+      notCountedReason(counted, [
+        { status: "pending" },
+        { status: "queued" },
+        { status: "running" },
+      ]),
+    ).toEqual({ waiting: true, text: "Waiting for the queue" });
+  });
+
+  it("says there is no baseline yet when a run is not waiting or there are no runs", () => {
+    const noBaseline = { waiting: false, text: "No baseline yet" };
+    expect(
+      notCountedReason(counted, [{ status: "awaiting_manual" }, { status: "finished" }]),
+    ).toEqual(noBaseline);
+    expect(notCountedReason(counted, [{ status: null }])).toEqual(noBaseline);
+    expect(notCountedReason(counted, [])).toEqual(noBaseline);
+    expect(notCountedReason(undefined, [])).toEqual(noBaseline);
   });
 });

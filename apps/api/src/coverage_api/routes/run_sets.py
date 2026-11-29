@@ -12,9 +12,10 @@ from fastapi.responses import Response
 
 from coverage_api import run_set_reads, schemas
 from coverage_api.errors import COMMON_RESPONSES, ApiError, not_found
-from coverage_api.routes.common import JSON_BODY_LIMIT, adapters_for
+from coverage_api.processing import page_batch
+from coverage_api.routes.common import IMPORT_BODY_LIMIT, JSON_BODY_LIMIT, adapters_for
 from coverage_api.security import Context, CurrentPrincipal, DbSession
-from coverage_api.views import run_set_out, share_link_out
+from coverage_api.views import batch_out, run_set_out, runs_out, share_link_out
 from coverage_core.profile import ALL_PROFILES, Profile
 from coverage_core.spec import HashAlgorithm, SignatureForm
 from coverage_db.accounts import lock_user
@@ -23,9 +24,12 @@ from coverage_db.containers import get_container
 from coverage_db.enums import AuditAction, MutationId
 from coverage_db.models import Container, RunSet
 from coverage_db.operations import RunSetRequest, create_run_set
+from coverage_db.queue import BatchScope, queue_for
+from coverage_db.runs import ImportFailed, import_manifests, import_plan
 from coverage_db.sharing import (
     create_share_link,
     delete_run_set,
+    get_demo_run_set,
     get_run_set,
     list_run_sets,
     list_share_links,
@@ -101,7 +105,7 @@ def create_run_set_route(
     )
     now = context.now()
     lock_user(db, owner_id)
-    with unit_of_work(db, context.storage) as files:
+    with unit_of_work(db, context.store) as files:
         created = create_run_set(
             db,
             files,
@@ -147,7 +151,7 @@ def delete_run_set_route(
 ) -> Response:
     """Delete a run set, its runs and share links; its containers and mutations stay."""
     now = context.now()
-    with unit_of_work(db, context.storage) as files:
+    with unit_of_work(db, context.store) as files:
         if not delete_run_set(db, files, principal.user.id, run_set_id):
             raise not_found("Run set")
         record_event(
@@ -293,3 +297,143 @@ def revoke_share_link_route(
     )
     db.commit()
     return share_link_out(link)
+
+
+@router.post(
+    "/{run_set_id}/process",
+    operation_id="processRunSet",
+    response_model=schemas.RunSetProcessOut,
+    responses={202: {"model": schemas.RunSetProcessOut, "description": "A batch already runs"}},
+)
+def process_run_set(
+    run_set_id: int,
+    response: Response,
+    principal: CurrentPrincipal,
+    db: DbSession,
+    context: Context,
+) -> schemas.RunSetProcessOut:
+    """Process this run set's queued runs now, in one short batch (ADR 0006).
+
+    The run set page calls this while it is open, so results appear without
+    waiting for the minute schedule. Only this run set's queue is processed,
+    and only one such batch runs per run set at a time: while one runs, the
+    answer is 202 with `busy` true and nothing is started.
+    """
+    run_set = _owned(db, principal, run_set_id)
+    db.rollback()  # release the read transaction while the batch runs
+    busy, report = page_batch(
+        context, BatchScope.RUN_SET, run_set.id, queue_for(run_set.id, run_set.owner_id)
+    )
+    if busy:
+        response.status_code = 202
+        return schemas.RunSetProcessOut(
+            busy=True, batch=batch_out(report), run_set=run_set_out(db, run_set)
+        )
+    record_event(
+        db,
+        AuditAction.PROCESS,
+        actor_id=principal.user.id,
+        now=context.now(),
+        target_type="run_set",
+        target_id=run_set.id,
+        details={"executed": report.executed},
+    )
+    db.commit()
+    return schemas.RunSetProcessOut(
+        busy=False,
+        batch=batch_out(report),
+        run_set=run_set_out(db, _owned(db, principal, run_set_id)),
+    )
+
+
+def _importable(db: DbSession, principal: CurrentPrincipal, run_set_id: int) -> RunSet:
+    """A run set the caller may import into: their own, or the demo run set for an admin."""
+    run_set = get_run_set(db, principal.user.id, run_set_id)
+    if run_set is None and principal.is_admin:
+        run_set = get_demo_run_set(db, run_set_id)
+    if run_set is None:
+        raise not_found("Run set")
+    return run_set
+
+
+@router.get(
+    "/{run_set_id}/import-plan",
+    operation_id="getImportPlan",
+    response_model=schemas.ImportPlanOut,
+)
+def get_import_plan(
+    run_set_id: int, principal: CurrentPrincipal, db: DbSession
+) -> schemas.ImportPlanOut:
+    """Every run waiting for a manifest made outside the service, with what the CLI
+    needs to replay its mutation and check the mutated container's digest."""
+    run_set = _importable(db, principal, run_set_id)
+    return schemas.ImportPlanOut(
+        run_set_id=run_set.id,
+        items=[
+            schemas.ImportPlanItemOut(
+                run_id=item.run_id,
+                verifier=item.verifier,
+                verifier_version=item.verifier_version,
+                profile=schemas.ProfileOut(
+                    hash_algorithm=item.profile.hash_algorithm,
+                    signature_form=item.profile.signature_form,
+                ),
+                recipe=item.recipe,
+                source_digest=item.source_digest,
+                mutated_digest=item.mutated_digest,
+            )
+            for item in import_plan(db, run_set.id)
+        ],
+    )
+
+
+@router.post(
+    "/{run_set_id}/imports",
+    operation_id="importManifests",
+    response_model=schemas.ImportOut,
+    max_body_size=IMPORT_BODY_LIMIT,
+)
+def import_manifests_route(
+    run_set_id: int,
+    body: schemas.ImportIn,
+    principal: CurrentPrincipal,
+    db: DbSession,
+    context: Context,
+) -> schemas.ImportOut:
+    """Attach manifests the CLI made outside the service (aff4-forensic) to waiting runs.
+
+    Each manifest must match a run of this run set by mutation, verifier and
+    profile, and coverage_core must accept it (same recipe, source and mutated
+    container digests, a known verifier version); its result is computed again
+    here. If any manifest is refused, nothing is stored and every reason is
+    listed.
+    """
+    run_set = _importable(db, principal, run_set_id)
+    now = context.now()
+    try:
+        imported = import_manifests(db, run_set.id, body.manifests, context.adapters(), now)
+    except ImportFailed as failure:
+        db.rollback()
+        raise ApiError(
+            422,
+            "import_rejected",
+            f"Importing the manifests failed: {len(failure.problems)} of {len(body.manifests)} "
+            "were refused, so none was stored.",
+            {
+                "problems": [
+                    {"index": problem.index, "reason": problem.reason}
+                    for problem in failure.problems
+                ]
+            },
+        ) from None
+    record_event(
+        db,
+        AuditAction.IMPORT,
+        actor_id=principal.user.id,
+        now=now,
+        target_type="run_set",
+        target_id=run_set.id,
+        details={"runs": [run.id for run in imported]},
+    )
+    db.commit()
+    return schemas.ImportOut(run_set_id=run_set.id, imported=runs_out(db, imported))

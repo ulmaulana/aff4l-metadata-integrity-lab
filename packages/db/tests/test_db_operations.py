@@ -5,24 +5,26 @@ from typing import Any
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
 from coverage_core.adapters import ReferenceAdapter
-from coverage_core.adapters.base import ManualAdapter, VerifierAdapter
+from coverage_core.adapters.base import AdapterOutcome, ManualAdapter, VerifierAdapter
 from coverage_core.builder import BuildOptions, SignatureOptions, sample_files
 from coverage_core.digests import container_digest
 from coverage_core.errors import ContainerRejected, MutationNotApplicable
 from coverage_core.limits import DEFAULT_LIMITS
-from coverage_core.mutations import MutationId, MutationRequest, Recipe
+from coverage_core.mutations import MutationId, MutationRequest, Recipe, editable_fields
 from coverage_core.pki import KeyType
 from coverage_core.profile import ALL_PROFILES, Profile
 from coverage_core.results import Result, Verdict
-from coverage_core.runs import execute_run
+from coverage_core.runs import build_manifest, execute_run
 from coverage_core.spec import HashAlgorithm, SignatureForm
-from coverage_db import containers, operations, quotas, runs, uploads
+from coverage_core.zipio import read_container
+from coverage_db import containers, operations, quotas, runs, sharing, uploads
 from coverage_db.enums import ContainerOrigin, RunStatus, UploadPurpose
 from coverage_db.models import Container, Mutation, Run, User
-from coverage_db.queue import EXECUTE_RUN, RUNS_QUEUE, RunDeferrer, queue_for
+from coverage_db.queue import EXECUTE_RUN, RunDeferrer, queue_for
 from coverage_db.quotas import QuotaExceeded, QuotaKind, QuotaLimits
 from coverage_db.storage import LocalObjectStore, ObjectMissing, unit_of_work
 
@@ -121,11 +123,16 @@ def test_completing_a_signed_upload_records_the_object_or_rejects_it(
     store.put(pending.object_key, cms_bytes, "application/zip")
     with unit_of_work(db, store) as files:
         container = operations.complete_upload(db, files, upload=pending, now=NOW, quota=LIMITS)
-    assert container.storage_path == pending.object_key
+    assert container.storage_path != pending.object_key  # a fresh copy no URL can write
+    assert store.get(container.storage_path, max_bytes=LIMIT) == cms_bytes
+    assert not store.exists(pending.object_key)  # the upload key is deleted after the commit
     assert container.display_name == "browser.aff4l"
     assert (
         uploads.get_pending_upload(db, owner.id, pending.id, UploadPurpose.CONTAINER, NOW) is None
     )
+    db.refresh(pending)
+    assert pending.completed_at == NOW  # the row stays until the signed URL expires
+    assert pending.object_key in uploads.pending_keys(db)
 
     bad = uploads.create_pending_upload(
         db,
@@ -139,10 +146,12 @@ def test_completing_a_signed_upload_records_the_object_or_rejects_it(
     store.put(bad.object_key, b"not a container", "application/zip")
     with pytest.raises(ContainerRejected), unit_of_work(db, store) as files:
         operations.complete_upload(db, files, upload=bad, now=NOW, quota=LIMITS)
+    assert len(list(store.list_objects())) == 2  # the refused copy was removed again
     with unit_of_work(db, store) as files:
-        operations.reject_upload(db, files, bad)
+        operations.reject_upload(db, files, bad, NOW)
     assert not store.exists(bad.object_key)
-    assert store.exists(pending.object_key)
+    assert store.exists(container.storage_path)
+    assert [item.key for item in store.list_objects()] == [container.storage_path]
 
 
 def test_pending_uploads_belong_to_their_owner_and_expire(
@@ -257,7 +266,9 @@ def test_runs_get_their_state_from_where_the_verifier_runs(
     assert by_verifier["aff4-forensic"].status is RunStatus.AWAITING_IMPORT
     assert by_verifier["factum-rs"].status is RunStatus.AWAITING_MANUAL
     assert by_verifier["gemino"].manual
-    assert jobs(db) == [(EXECUTE_RUN, RUNS_QUEUE, {"run_id": by_verifier["reference"].id})]
+    assert jobs(db) == [
+        (EXECUTE_RUN, queue_for(None, owner.id), {"run_id": by_verifier["reference"].id})
+    ]
 
 
 def test_a_failed_transaction_leaves_neither_run_nor_job(
@@ -339,7 +350,7 @@ def test_run_set_covers_profiles_mutations_and_verifiers_in_its_own_queue(
     assert created.run_set.plan["verifiers"][0]["in_service"] is True
     counts = runs.status_counts(db, col(Run.run_set_id) == created.run_set.id)
     assert counts == {RunStatus.QUEUED: 20, RunStatus.PENDING: 28}
-    assert {queue for _, queue, _ in jobs(db)} == {queue_for(created.run_set.id)}
+    assert {queue for _, queue, _ in jobs(db)} == {queue_for(created.run_set.id, owner.id)}
 
 
 def test_claims_stop_at_five_executing_runs(
@@ -554,8 +565,11 @@ def test_manual_run_records_an_uploaded_screenshot(
     )
     db.commit()
     store.put(pending.object_key, b"fixture log line\n", "text/plain")
-    evidence = operations.ManualEvidence(b"fixture log line\n", "text/plain", pending)
     with unit_of_work(db, store) as files:
+        copied = operations.copy_evidence(files, pending)
+        evidence = operations.ManualEvidence(
+            b"fixture log line\n", "text/plain", pending, stored_key=copied
+        )
         manifest = operations.record_manual_result(
             db,
             files,
@@ -573,8 +587,9 @@ def test_manual_run_records_an_uploaded_screenshot(
     assert manifest.result is not Result.DETECTED
     attachment = containers.get_attachment(db, run.id)
     assert attachment is not None
-    assert attachment.storage_path == pending.object_key
-    assert uploads.pending_keys(db) == set()
+    assert attachment.storage_path == copied
+    assert not store.exists(pending.object_key)
+    assert uploads.pending_keys(db) == {pending.object_key}  # kept until the URL expires
 
 
 def test_storage_and_run_quotas(
@@ -626,3 +641,317 @@ def test_deleting_a_source_removes_what_was_made_from_it(
         assert containers.delete_container(db, files, owner.id, source.id)
     assert db.exec(select(Run)).all() == []
     assert list(store.list_objects()) == []
+
+
+def test_open_upload_urls_reserve_their_size_against_the_storage_quota(
+    db: Session, store: LocalObjectStore, make_user: Callable[[str], User], cms_bytes: bytes
+) -> None:
+    owner = make_user("90")
+    tight = QuotaLimits(storage_bytes=len(cms_bytes) + 1000)
+    pending = uploads.create_pending_upload(
+        db,
+        owner_id=owner.id,
+        purpose=UploadPurpose.CONTAINER,
+        max_bytes=len(cms_bytes) + 500,
+        content_type="application/zip",
+        now=NOW,
+    )
+    db.commit()
+    assert quotas.usage(db, owner.id, NOW).reserved_bytes == len(cms_bytes) + 500
+    with pytest.raises(QuotaExceeded):
+        quotas.check_storage(db, owner.id, 600, tight)  # the open URL holds its room
+    store.put(pending.object_key, cms_bytes, "application/zip")
+    with unit_of_work(db, store) as files:  # its own reservation makes room for its bytes
+        operations.complete_upload(db, files, upload=pending, now=NOW, quota=tight)
+    with pytest.raises(QuotaExceeded):
+        quotas.check_storage(db, owner.id, 1, tight)  # stored bytes plus the live reservation
+    with unit_of_work(db, store) as files:
+        assert uploads.release_expired_uploads(db, files, owner.id, NOW) == 0
+    later = NOW + uploads.UPLOAD_URL_LIFETIME
+    with unit_of_work(db, store) as files:
+        assert uploads.release_expired_uploads(db, files, owner.id, later) == 1
+    quotas.check_storage(db, owner.id, 999, tight)
+
+
+def relabelled(
+    store: LocalObjectStore, db: Session, owner: User, run: Run, profile: Profile
+) -> dict[str, Any]:
+    mutation = db.get(Mutation, run.mutation_id)
+    assert mutation is not None
+    mutated = containers.get_container(db, owner.id, mutation.mutated_container_id)
+    assert mutated is not None
+    return relabelled_reference_manifest(store, mutation, mutated, profile)
+
+
+def test_import_does_not_depend_on_manifest_order_and_refuses_duplicates(
+    db: Session,
+    store: LocalObjectStore,
+    deferrer: RunDeferrer,
+    adapters: Mapping[str, VerifierAdapter],
+    make_user: Callable[[str], User],
+    cms_bytes: bytes,
+) -> None:
+    owner = make_user("91")
+    source = upload(db, store, owner, cms_bytes)
+    created = run_set_with(
+        db,
+        store,
+        deferrer,
+        owner,
+        {SignatureForm.CMS: source},
+        (CMS_SHA256,),
+        (MutationId.M1,),
+        [adapters["aff4-forensic"]],
+    )
+    second = mutate(
+        db,
+        store,
+        owner,
+        source,
+        MutationRequest(
+            MutationId.M1,
+            CMS_SHA256,
+            member="information.turtle",
+            field_index=editable_fields(read_container(cms_bytes), "information.turtle")[-1].index,
+            new_value="fixture edit two",
+        ),
+    )
+    with unit_of_work(db, store):
+        extra = runs.create_run(
+            db,
+            owner_id=owner.id,
+            requested_by_id=owner.id,
+            mutation=second,
+            verifier=runs.ensure_verifier(db, adapters["aff4-forensic"], NOW),
+            now=NOW,
+            run_set_id=created.run_set.id,
+        )
+    waiting = [created.runs[0], extra]
+    manifests = [relabelled(store, db, owner, run, CMS_SHA256) for run in waiting]
+    assert manifests[0]["recipe_digest"] != manifests[1]["recipe_digest"]
+    with pytest.raises(runs.ImportFailed) as duplicate:
+        runs.import_manifests(db, created.run_set.id, [manifests[1], manifests[1]], adapters, NOW)
+    db.rollback()
+    assert [(p.index, p.reason) for p in duplicate.value.problems] == [
+        (1, "the same manifest as number 0")
+    ]
+    imported = runs.import_manifests(db, created.run_set.id, manifests[::-1], adapters, NOW)
+    db.commit()
+    assert sorted(run.id for run in imported) == sorted(run.id for run in waiting)
+
+
+def test_a_queued_run_whose_job_failed_is_queued_again_once_then_errors(
+    db: Session,
+    store: LocalObjectStore,
+    deferrer: RunDeferrer,
+    adapters: Mapping[str, VerifierAdapter],
+    make_user: Callable[[str], User],
+    cms_bytes: bytes,
+) -> None:
+    owner = make_user("93")
+    source = upload(db, store, owner, cms_bytes)
+    created = run_set_with(
+        db,
+        store,
+        deferrer,
+        owner,
+        {SignatureForm.CMS: source},
+        (CMS_SHA256,),
+        (MutationId.M1,),
+        [ReferenceAdapter()],
+    )
+    run = created.runs[0]
+    stall = dt.timedelta(minutes=5)
+
+    def fail_job() -> None:
+        db.connection().execute(
+            text("UPDATE procrastinate_jobs SET status = 'failed' WHERE id = :id"),
+            {"id": run.job_id},
+        )
+        db.commit()
+
+    fail_job()  # e.g. the claim lost its connection: the job failed, the run is still queued
+    first = runs.recover_stalled_runs(db, deferrer, adapters, NOW, stalled_after=stall)
+    db.commit()
+    db.refresh(run)
+    assert (first.requeued, first.failed) == ([run.id], [])
+    assert (run.status, run.attempts) == (RunStatus.QUEUED, 1)
+    assert {status for _, _, status in job_states(db)} == {"failed", "todo"}
+    fail_job()
+    second = runs.recover_stalled_runs(db, deferrer, adapters, NOW, stalled_after=stall)
+    db.commit()
+    db.refresh(run)
+    assert second.failed == [run.id]
+    assert run.status is RunStatus.FINISHED
+    assert run.result is Result.ERROR
+    assert run.manifest is not None
+    assert "queue job ended 2 times" in str(run.manifest["error"])
+    assert quotas.usage(db, owner.id, NOW).queued_jobs == 0  # the queue slot is free again
+
+
+def test_a_queued_run_whose_job_vanished_or_hangs_is_recovered(
+    db: Session,
+    store: LocalObjectStore,
+    deferrer: RunDeferrer,
+    adapters: Mapping[str, VerifierAdapter],
+    make_user: Callable[[str], User],
+    cms_bytes: bytes,
+) -> None:
+    owner = make_user("94")
+    source = upload(db, store, owner, cms_bytes)
+    created = run_set_with(
+        db,
+        store,
+        deferrer,
+        owner,
+        {SignatureForm.CMS: source},
+        (CMS_SHA256,),
+        (MutationId.M1, MutationId.M12),
+        [ReferenceAdapter()],
+    )
+    vanished, hanging = created.runs
+    db.connection().execute(
+        text("DELETE FROM procrastinate_jobs WHERE id = :id"), {"id": vanished.job_id}
+    )
+    # Procrastinate's trigger records the 'started' event at the database's clock.
+    db.connection().execute(
+        text("UPDATE procrastinate_jobs SET status = 'doing' WHERE id = :id"),
+        {"id": hanging.job_id},
+    )
+    db.commit()
+    stall = dt.timedelta(minutes=5)
+    started = dt.datetime.now(dt.UTC)
+    early = runs.recover_stalled_runs(db, deferrer, adapters, started, stalled_after=stall)
+    db.commit()
+    assert early.requeued == [vanished.id]  # a job that just started may still be working
+    late = runs.recover_stalled_runs(
+        db, deferrer, adapters, started + dt.timedelta(minutes=10), stalled_after=stall
+    )
+    db.commit()
+    assert late.requeued == [hanging.id]
+
+
+def test_a_lost_run_of_an_unregistered_verifier_is_recorded_as_error(
+    db: Session,
+    store: LocalObjectStore,
+    deferrer: RunDeferrer,
+    make_user: Callable[[str], User],
+    cms_bytes: bytes,
+) -> None:
+    owner = make_user("95")
+    source = upload(db, store, owner, cms_bytes)
+    created = run_set_with(
+        db,
+        store,
+        deferrer,
+        owner,
+        {SignatureForm.CMS: source},
+        (CMS_SHA256,),
+        (MutationId.M1,),
+        [ReferenceAdapter()],
+    )
+    run = created.runs[0]
+    assert runs.claim_run(db, run.id, NOW - dt.timedelta(hours=1)).run is not None
+    db.commit()
+    recovery = runs.recover_stalled_runs(
+        db, deferrer, {}, NOW, stalled_after=dt.timedelta(minutes=5)
+    )
+    db.commit()
+    db.refresh(run)
+    assert recovery.failed == [run.id]
+    assert run.status is RunStatus.FINISHED
+    assert run.manifest is not None
+    assert run.manifest["result"] == "error"
+    assert run.manifest["verifier"] == "reference"
+    assert "no longer available" in str(run.manifest["error"])
+
+
+def test_an_examiner_rerun_never_becomes_a_matrix_cell(
+    db: Session,
+    store: LocalObjectStore,
+    deferrer: RunDeferrer,
+    adapters: Mapping[str, VerifierAdapter],
+    make_user: Callable[[str], User],
+    cms_bytes: bytes,
+) -> None:
+    owner, examiner = make_user("96"), make_user("97")
+    source = upload(db, store, owner, cms_bytes)
+    created = run_set_with(
+        db,
+        store,
+        deferrer,
+        owner,
+        {SignatureForm.CMS: source},
+        (CMS_SHA256,),
+        (MutationId.M12,),
+        [ReferenceAdapter()],
+    )
+    original = created.runs[0]
+    with unit_of_work(db, store):
+        link, _ = sharing.create_share_link(
+            db, owner_id=owner.id, run_set=created.run_set, allow_rerun=True, now=NOW
+        )
+        examined = operations.rerun(
+            db,
+            deferrer,
+            run=original,
+            requested_by_id=examiner.id,
+            adapter=ReferenceAdapter(),
+            now=NOW,
+            quota=LIMITS,
+            share_link_id=link.id,
+        )
+    assert runs.link_rerun_exists(db, original.id, link.id)
+    with pytest.raises(IntegrityError), unit_of_work(db, store):
+        operations.rerun(
+            db,
+            deferrer,
+            run=original,
+            requested_by_id=examiner.id,
+            adapter=ReferenceAdapter(),
+            now=NOW,
+            quota=LIMITS,
+            share_link_id=link.id,
+        )
+    for run in (original, examined):
+        assert runs.claim_run(db, run.id, NOW).run is not None
+        db.commit()
+    mutation = db.get(Mutation, original.mutation_id)
+    assert mutation is not None
+    mutated = db.get(Container, mutation.mutated_container_id)
+    assert mutated is not None
+    recipe, digest = Recipe.from_dict(mutation.recipe), mutated.digest
+    valid = build_manifest(
+        ReferenceAdapter(),
+        recipe,
+        digest,
+        CMS_SHA256,
+        AdapterOutcome(verdict=Verdict.VALID, output="fixture"),
+        started_at=NOW,
+        finished_at=NOW,
+    )
+    invalid = build_manifest(
+        ReferenceAdapter(),
+        recipe,
+        digest,
+        CMS_SHA256,
+        AdapterOutcome(verdict=Verdict.INVALID, output="fixture"),
+        started_at=NOW,
+        finished_at=NOW,
+    )
+    runs.finish_run(db, deferrer, original.id, valid, NOW)
+    runs.finish_run(db, deferrer, examined.id, invalid, NOW + dt.timedelta(minutes=1))
+    db.commit()
+    matrix = runs.run_set_matrix(db, created.run_set, CMS_SHA256)
+    (cell,) = [c for c in matrix.cells.values() if c.run_id]
+    assert cell.run_id == str(original.id)  # the later examiner run did not replace it
+    assert cell.baseline_verdict is Verdict.VALID
+
+
+def job_states(db: Session) -> list[tuple[int, str, str]]:
+    rows = (
+        db.connection()
+        .execute(text("SELECT id, queue_name, status::text FROM procrastinate_jobs ORDER BY id"))
+        .all()
+    )
+    return [(int(row.id), str(row.queue_name), str(row.status)) for row in rows]

@@ -6,7 +6,7 @@ Metadata Kontainer Bukti AFF4-L v1.0 Alpha" (Evaluation of hash and digital
 signature verification coverage on the metadata of AFF4-L v1.0 Alpha evidence
 containers).
 
-Status: approved scope. Last updated 2026-11-27. This file lives at
+Status: approved scope. Last updated 2026-11-29. This file lives at
 `docs/PRD.md`. Companion files: `CLAUDE.md` at the repository root (how to
 work in the repository) and `docs/DESIGN.md` (how the interface looks).
 
@@ -118,9 +118,28 @@ All features below are required for release.
 
 ### F1. Accounts and sign-in
 
-- Sign in with GitHub or Google (OAuth 2.0 and OpenID Connect). No passwords
-  are stored.
-- Server-side sessions, 14 day idle expiry, sign out everywhere.
+- Sign up and sign in with a username and a password
+  (`docs/adr/0007-local-accounts.md`). No email address is collected: the lab
+  cannot send email, so it could neither verify one nor use it for a reset.
+- Usernames: 3 to 32 characters from `a-z 0-9 _ -`, starting with a letter or
+  digit, compared case-insensitively and stored lower-case; a few names
+  (`admin`, `root`, `demo`, ...) and the `github-` and `google-` prefixes
+  cannot be registered. A display name is optional and defaults to the
+  username.
+- Passwords: normalized with NFKC, then 10 to 128 characters, not the
+  username, no composition rules. Stored only as an Argon2id hash (PHC string;
+  19,456 KiB, 2 iterations, 1 lane, 16-byte salt, 32-byte output), verified
+  in constant time and rehashed at sign-in when the parameters change.
+- Sign-in gives the same answer, after the same work, for an unknown
+  username and a wrong password. Failed sign-ins are throttled per username
+  and per client address, and registrations per client address (section 9),
+  with a temporary 429; no account is ever locked permanently.
+- A forgotten password is reset by the operator from the command line
+  (`manage reset-password`); there is no self-service reset. The admin role is
+  set only from the command line (`manage set-admin`).
+- Change password from the account page: it ends every other session.
+- Server-side sessions, a new session id at every sign-in, 14 day idle
+  expiry, sign out everywhere.
 - Account page: usage against quota, export my data, delete my account and
   all its data.
 - Acceptance: a user can never read, list or change another user's
@@ -227,7 +246,11 @@ Each verifier sits behind an adapter with a declared capability table.
 - Rows are mutations, columns are verifiers, one status mark per cell, a
   "detected / supported" fraction per verifier and totals.
 - Switch between SHA-256 and SHA-512 and between signature forms.
-- A cell opens its run. A run set can be shared by link as read-only.
+- A cell opens its run. A run set can be shared by link as read-only. When
+  the owner allows it, a signed-in examiner may re-run an automated run once
+  per run and link; the re-run is shown in the shared view next to the
+  original and never replaces the owner's matrix cell or baseline. Examiners
+  cannot record manual results or upload evidence.
 
 ### F9. Metadata diff
 
@@ -303,7 +326,7 @@ CLI (Linux, CI)  -- aff4-forensic harness runs --> manifests imported by the own
 | Layer | Choice |
 | --- | --- |
 | Core | Python 3.13, `zipfile`, `hashlib`, rdflib 7.6, cryptography 50, OpenSSL 3.0 CLI |
-| API | FastAPI 0.165, Uvicorn 0.54, Pydantic 2.14, pydantic-settings 2.16, Authlib 1.9, httpx |
+| API | FastAPI 0.165, Uvicorn 0.54, Pydantic 2.14, pydantic-settings 2.16, httpx; Argon2id password hashes from cryptography 50 |
 | Data | PostgreSQL 17 (Supabase in production), psycopg 3.3, SQLModel 0.0.50, Alembic 1.20 |
 | Jobs | Procrastinate 3.12 |
 | CLI | Typer 0.29 |
@@ -323,7 +346,8 @@ cryptography 50 has no PKCS#7 verification function.
 
 ### Data model
 
-`user`, `session`, `container` (owner, digest, path, size, origin),
+`user` (username, display name, Argon2id password hash, admin and system
+flags), `session`, `container` (owner, digest, path, size, origin),
 `mutation` (source container, recipe, mutated container), `verifier`
 (name, version, mode, capability table), `run_set`, `run` (manifest and
 result), `share_link`, `audit_event`. Every user-owned table carries
@@ -344,8 +368,14 @@ result), `share_link`, `audit_event`. Every user-owned table carries
   this accepted risk. Only the reference verifier and the OpenSSL command line
   run in the service; every manifest records `sandboxed: false`.
 - Sessions in PostgreSQL; cookies `HttpOnly`, `Secure`, `SameSite=Lax`; CSRF
-  header and Origin check on state-changing requests; strict Content Security
-  Policy; HTTPS only. Web and api share one origin.
+  header and Origin check on state-changing requests (registration and
+  sign-in, which have no session yet, use a double-submit CSRF cookie); a new
+  session id at every sign-in; strict Content Security Policy; HTTPS only.
+  Web and api share one origin.
+- Passwords are hashed with Argon2id and never logged, stored in plain text,
+  written to the audit log or returned in any response, validation errors
+  included. A failed sign-in is audited without the username tried. Accounts
+  are created by registration; admins are named only from the command line.
 - The Supabase Data API must not expose the lab's tables: they live in the
   `coverage` schema, which is not in the Data API's exposed schemas, and the
   database role the lab uses is not one Supabase hands to anonymous clients.
@@ -354,13 +384,14 @@ result), `share_link`, `audit_event`. Every user-owned table carries
   download of the user's own objects.
 - The internal endpoints that `pg_cron` calls require a secret header and are
   not reachable with a user session.
-- Stored personal data: OAuth subject, display name, email. Nothing else.
-  Account deletion removes rows and files within 24 hours. Each deletion is
-  also written to an erasure ledger in Storage (only a SHA-256 of the
-  provider and subject, and the time), which survives a database restore; the
-  maintenance task deletes again any restored account listed there, and
-  ledger entries are dropped after 8 days, once no backup can still hold the
-  account.
+- Stored personal data: username and display name. Nothing else (the
+  password is kept only as its Argon2id hash). Account deletion removes rows
+  and files within 24 hours. Each deletion is also written to an erasure
+  ledger in Storage (only a keyed HMAC-SHA256 of the account's immutable
+  identity, its id and creation time, and the time of the request), which
+  survives a database restore; the maintenance task deletes again any
+  restored account listed there, and ledger entries are dropped after 8 days,
+  once no backup can still hold the account.
 - Uploaded containers are private to their owner and deleted after 14 days.
 - Audit log for sign-in, upload, run, share, export and delete.
 - Dependencies are locked; CI fails on known vulnerabilities.
@@ -373,6 +404,12 @@ result), `share_link`, `audit_event`. Every user-owned table carries
 | Runs per user per day | 200 |
 | Queued jobs per user at once | 20 |
 | Requests per IP | 120 per minute |
+| Registrations per IP (IPv6: per /64) | 5 per clock hour |
+| Failed sign-ins per username | 10 per 15 minutes |
+| Failed sign-ins per IP (IPv6: per /64) | 30 per 15 minutes |
+
+The sign-in limits also count wrong current passwords at a password change.
+Over a limit, requests get 429 with `Retry-After` until the window ends.
 
 ## 10. Quality requirements
 
@@ -423,6 +460,11 @@ These are unknown today and must be settled by direct testing, not assumed.
 - Whether Procrastinate's batch processing works through Supabase's
   transaction pooler (no LISTEN/NOTIFY, prepared statements disabled), to be
   confirmed against a real Supabase project.
+
+Settled on 2026-11-29:
+
+- Accounts are local, with a username and an Argon2id-hashed password; GitHub
+  and Google sign-in are removed and no email is collected (ADR 0007).
 
 Settled on 2026-11-27:
 

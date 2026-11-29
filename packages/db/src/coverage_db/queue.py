@@ -3,8 +3,11 @@
 There is no resident worker. The api defers one `coverage.execute_run(run_id)`
 job per queued run and processes the queue in short batches
 (coverage_api.processing). Jobs of a run set go to that run set's own queue,
-`run-set-<id>`, so a run set page can process only its own runs; other runs
-go to `runs`.
+`run-set-<id>`; runs of a user's standalone mutations go to `user-<id>`. So a
+run set page, or a user's runs page, can process only its own runs.
+
+`batch_lock` lets one page-triggered batch run per run set or per user at a
+time: a transaction-scoped advisory try-lock held for the batch's duration.
 
 A run is deferred inside the same database transaction that marks it queued,
 through Procrastinate's support for caller-provided connections, so a run is
@@ -15,23 +18,63 @@ through Supabase's transaction pooler; the processor never LISTENs.
 """
 
 import datetime as dt
+from collections.abc import Iterator
+from contextlib import contextmanager
+from enum import IntEnum
 from typing import Any, Final, Protocol
 
 import procrastinate
 import psycopg
+from sqlalchemy import Engine, text
 from sqlmodel import Session
 
 from coverage_db.engine import connection_options
 from coverage_db.settings import DEFAULT_SCHEMA, libpq_url
 
 EXECUTE_RUN: Final = "coverage.execute_run"
-RUNS_QUEUE: Final = "runs"
 RUN_SET_QUEUE_PREFIX: Final = "run-set-"
+USER_QUEUE_PREFIX: Final = "user-"
 
 
-def queue_for(run_set_id: int | None) -> str:
-    """The queue of a run: its run set's own queue, else the shared one."""
-    return RUNS_QUEUE if run_set_id is None else f"{RUN_SET_QUEUE_PREFIX}{run_set_id}"
+def queue_for(run_set_id: int | None, owner_id: int) -> str:
+    """The queue of a run: its run set's own queue, else its owner's standalone queue."""
+    if run_set_id is not None:
+        return f"{RUN_SET_QUEUE_PREFIX}{run_set_id}"
+    return f"{USER_QUEUE_PREFIX}{owner_id}"
+
+
+def parse_queue(name: str) -> tuple[str, int] | None:
+    """(`run_set` or `user`, id) for a queue name of the lab; None for any other name."""
+    for prefix, kind in ((RUN_SET_QUEUE_PREFIX, "run_set"), (USER_QUEUE_PREFIX, "user")):
+        number = name.removeprefix(prefix)
+        if number != name and number.isdigit():
+            return kind, int(number)
+    return None
+
+
+class BatchScope(IntEnum):
+    """First key of the advisory lock of a page-triggered batch."""
+
+    RUN_SET = 0x0C0F_0001
+    USER = 0x0C0F_0002
+
+
+@contextmanager
+def batch_lock(engine: Engine, scope: BatchScope, ident: int) -> Iterator[bool]:
+    """Try to hold the batch lock of one run set or user for the block; yields whether it did.
+
+    The lock is transaction-scoped (`pg_try_advisory_xact_lock`), so it works
+    through a transaction pooler; the transaction is kept open on its own
+    connection while the block runs, and ends (releasing the lock) after it.
+    """
+    with engine.connect() as connection, connection.begin():
+        acquired = bool(
+            connection.execute(
+                text("SELECT pg_try_advisory_xact_lock(:scope, :ident)"),
+                {"scope": int(scope), "ident": int(ident)},
+            ).scalar_one()
+        )
+        yield acquired
 
 
 def create_connector(

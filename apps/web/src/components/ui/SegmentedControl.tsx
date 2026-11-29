@@ -9,6 +9,8 @@ export interface SegmentedOption<TValue extends string> {
 export interface SegmentedControlProps<TValue extends string> {
   /** Accessible name of the group, for example "Hash algorithm". */
   label: string;
+  /** Shows `label` above the segments in label gray and names the group by it. */
+  labelVisible?: boolean;
   options: readonly SegmentedOption<TValue>[];
   value: TValue;
   onValueChange: (value: TValue) => void;
@@ -24,14 +26,21 @@ export interface SegmentedControlProps<TValue extends string> {
  */
 export function SegmentedControl<TValue extends string>({
   label,
+  labelVisible = false,
   options,
   value,
   onValueChange,
   className,
 }: SegmentedControlProps<TValue>) {
   const name = useId();
-  return (
-    <div role="radiogroup" aria-label={label} className={cn("inline-flex shrink-0", className)}>
+  const labelId = `${name}-label`;
+  const group = (
+    // Segments wrap onto a second row only when the control is wider than its space (360px screens).
+    <div
+      role="radiogroup"
+      {...(labelVisible ? { "aria-labelledby": labelId } : { "aria-label": label })}
+      className={cn("inline-flex max-w-full flex-wrap", !labelVisible && className)}
+    >
       {options.map((option) => (
         <label
           key={option.value}
@@ -61,6 +70,15 @@ export function SegmentedControl<TValue extends string>({
           {option.label}
         </label>
       ))}
+    </div>
+  );
+  if (!labelVisible) return group;
+  return (
+    <div className={cn("flex max-w-full flex-col items-start gap-xs", className)}>
+      <span id={labelId} className="type-label-md text-secondary">
+        {label}
+      </span>
+      {group}
     </div>
   );
 }

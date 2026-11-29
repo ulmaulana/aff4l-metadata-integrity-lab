@@ -5,6 +5,7 @@ description = "SQLModel models and Alembic migrations for AFF4-L Coverage Lab"
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "coverage-core",
+    "cryptography==50.0.2",
     "sqlmodel==0.0.50",
     "alembic==1.20.1",
     "psycopg[binary,pool]==3.3.9",

@@ -80,8 +80,8 @@ export function DemoNotice() {
       role="note"
       className="border-l-2 border-l-primary bg-on-primary px-md py-sm type-body-sm text-primary"
     >
-      <strong className="type-label-md">Demonstration data.</strong> A read-only run set built from
-      the bundled sample files. It is not research output from your own containers.
+      <strong className="type-label-md">Demonstration data.</strong> The matrix below is a read-only
+      run set built from the bundled sample files, not research output from your own containers.
     </p>
   );
 }

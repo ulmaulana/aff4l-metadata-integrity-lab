@@ -3,14 +3,14 @@
 import datetime as dt
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from coverage_core.capability import AdapterMode
 from coverage_core.inspector import MemberRole
 from coverage_core.results import Result, Support, Verdict
 from coverage_core.spec import HashAlgorithm, SignatureForm
 from coverage_core.verifier import CheckKind, Outcome
-from coverage_db.enums import ContainerOrigin, MutationId, OAuthProvider, Role, RunStatus
+from coverage_db.enums import ContainerOrigin, MutationId, RunStatus
 
 REAL_EVIDENCE_NOTICE = (
     "Do not upload real case evidence. Containers here are test material for "
@@ -52,22 +52,38 @@ class MessageOut(Model):
 # --- accounts -------------------------------------------------------------------------------
 
 
-class ProviderOut(Model):
-    provider: OAuthProvider
-    display_name: str
-    login_path: str
+class RegisterIn(Model):
+    """A new account. The rules are checked by the route, which answers with stable codes."""
+
+    username: str
+    """3 to 32 characters from a-z, 0-9, `_` and `-`, starting with a letter or digit;
+    compared case-insensitively and stored lower-case."""
+    password: SecretStr
+    """10 to 128 characters after NFKC normalization; not the username."""
+    display_name: str | None = None
+    """Up to 64 characters; the username when left out or blank."""
 
 
-class ProvidersOut(Model):
-    providers: list[ProviderOut]
+class SignInIn(Model):
+    username: str
+    password: SecretStr
+
+
+class PasswordChangeIn(Model):
+    current_password: SecretStr
+    new_password: SecretStr
+    """10 to 128 characters after NFKC normalization; not the username."""
+
+
+class PasswordChangeOut(Model):
+    changed: Literal[True]
+    other_sessions_ended: int
 
 
 class UserOut(Model):
     id: int
-    provider: OAuthProvider
+    username: str
     display_name: str
-    email: str | None
-    role: Role
     is_admin: bool
     suspended: bool
     created_at: dt.datetime
@@ -80,6 +96,10 @@ class MeOut(Model):
 
 class UsageOut(Model):
     storage_bytes: int
+    """Container and attachment files stored for the account."""
+    storage_reserved_bytes: int
+    """Held for signed upload URLs that have not expired (each may still store its
+    `max_bytes`); counted against `storage_bytes_limit` together with `storage_bytes`."""
     storage_bytes_limit: int
     runs_today: int
     runs_per_day_limit: int
@@ -310,8 +330,16 @@ class MutationPage(Model):
 
 
 class MemberChangeOut(Model):
+    """One member of the source and the mutated container, compared byte for byte.
+
+    `role` and `turtle` describe the member as coverage_core.inspector sees it
+    in the mutated container, or in the source when the mutation removed it.
+    """
+
     name: str
     status: Literal["unchanged", "modified", "added", "removed"]
+    role: MemberRole
+    turtle: bool
     source_size: int | None
     mutated_size: int | None
     source_sha256: str | None
@@ -372,6 +400,8 @@ class RunOut(Model):
     status: RunStatus
     manual: bool
     imported: bool
+    sandboxed: bool | None
+    """From the manifest; None until the run has one."""
     result: Result | None
     baseline_verdict: Verdict | None
     capability_confirmed: bool
@@ -522,6 +552,8 @@ class MatrixColumnOut(Model):
 class MatrixCellOut(Model):
     mutation: MutationId
     verifier: str
+    status: RunStatus | None
+    """Status of the cell's run; None when the cell has no run."""
     source_digest: str
     imported: bool
     run_id: int | None
@@ -664,6 +696,9 @@ class AdminUserOut(Model):
     user: UserOut
     usage: UsageOut
     deletion_pending: bool
+    password_set: bool
+    """False for an account migrated from OAuth sign-in until the operator resets its
+    password (`manage reset-password`); such an account cannot sign in."""
 
 
 class AdminUserPage(Model):
@@ -676,6 +711,9 @@ class AdminUserPage(Model):
 class AuditEventOut(Model):
     id: int
     actor_id: int | None
+    actor_username: str | None
+    """None for events without an actor (maintenance, failed sign-ins) and for removed
+    accounts."""
     action: str
     target_type: str | None
     target_id: str | None
@@ -754,8 +792,16 @@ class BatchOut(Model):
 
 
 class RunSetProcessOut(Model):
+    busy: bool
+    """Another batch of this run set was running, so none was started (HTTP 202)."""
     batch: BatchOut
     run_set: RunSetOut
+
+
+class RunsProcessOut(Model):
+    busy: bool
+    """Another batch of this account's standalone runs was running (HTTP 202)."""
+    batch: BatchOut
 
 
 class MaintenanceOut(Model):

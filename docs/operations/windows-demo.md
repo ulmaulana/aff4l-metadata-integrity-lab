@@ -64,26 +64,57 @@ The script checks all of these and lists what is missing.
    | `COVERAGE_STORAGE_BACKEND` | `local` |
    | `COVERAGE_STORAGE_DIR` | `.storage/containers` (git-ignored) |
    | `COVERAGE_PUBLIC_URL` | `http://localhost:4173` |
-   | `COVERAGE_GITHUB_CLIENT_ID`, `COVERAGE_GITHUB_CLIENT_SECRET` | the local OAuth app (step 3) |
-   | `COVERAGE_ADMIN_SUBJECTS` | `github:<your numeric GitHub id>` (from `https://api.github.com/users/<login>`) |
    | `COVERAGE_INTERNAL_SECRET` | any long random value (the loop calls the batch function directly) |
    | `COVERAGE_OPENSSL` | only if `openssl` is not on PATH |
    | `VITE_COVERAGE_STORAGE_ORIGIN` | empty |
 
-3. Register a GitHub OAuth app for local use only (GitHub > Settings >
-   Developer settings > OAuth Apps > New OAuth App):
+3. Accounts are local (username and password, ADR 0007); sign-in needs no
+   setting and works offline. Once the lab runs (section 3), open
+   `http://localhost:4173`, register an account, then give it the admin role
+   for the admin page:
 
-   | Field | Value |
-   | --- | --- |
-   | Homepage URL | `http://localhost:4173` |
-   | Authorization callback URL | `http://localhost:4173/api/auth/github/callback` |
+   ```powershell
+   uv run --package coverage-api python -m coverage_api.manage set-admin <username>
+   ```
 
-   Never reuse the production OAuth app. Google sign-in works the same way with
-   an OAuth client whose redirect URI is
-   `http://localhost:4173/api/auth/google/callback`; it is optional for the
-   presentation.
+   The command reads `.env` like the api. A forgotten password is reset the
+   same way: `manage reset-password <username>` asks for the new one twice
+   (`--generate` prints a random one instead).
 
 ## 3. Start and stop
+
+### Development: `pnpm dev`
+
+For day-to-day work, one command in one terminal at the repository root:
+
+```powershell
+pnpm dev               # add --no-open to skip opening the browser
+```
+
+`infra/dev/dev.mjs` (plain Node, no dependencies) does the following:
+
+1. Reads `.env`.
+2. Checks `pnpm-lock.yaml` against the npm denylist.
+3. Installs dependencies if `.venv` or `node_modules` is missing, the npm
+   packages with `--ignore-scripts`.
+4. Makes sure the database in `COVERAGE_DATABASE_URL` accepts connections. If
+   it is local and down, it starts the lab cluster in
+   `%LOCALAPPDATA%\coverage-lab-demo\pgdata` when that exists.
+5. Applies the migrations.
+6. Starts the api (Uvicorn with reload), the process loop and the Vite dev
+   server on the port of `COVERAGE_PUBLIC_URL`.
+7. Seeds the demonstration run set if there is none.
+8. Opens `http://localhost:4173`.
+
+Every line in the terminal is labelled `[db]`, `[api]`, `[queue]` or `[web]`.
+Idle polls of the process loop are hidden. Ctrl+C stops the api, the loop and
+the web; the database keeps running.
+
+The Vite dev server reloads on every change but does not send the production
+security headers. For the presentation, and to check those headers, use the
+production build below.
+
+### Presentation: `start-demo.ps1`
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File infra\dev\start-demo.ps1 -OpenBrowser
@@ -135,13 +166,17 @@ the migrations and seed the demo run set there.
    | `COVERAGE_STORAGE_BUCKET` | `containers` |
    | `COVERAGE_SUPABASE_SERVICE_KEY` | the test project's service key |
    | `VITE_COVERAGE_STORAGE_ORIGIN` | the same origin as `COVERAGE_SUPABASE_URL` |
-   | `COVERAGE_PUBLIC_URL`, OAuth, admin subjects, internal secret, OpenSSL | as in `.env` |
+   | `COVERAGE_PUBLIC_URL`, internal secret, OpenSSL | as in `.env` |
 
 3. Start:
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File infra\dev\start-demo.ps1 -Mode Supabase -OpenBrowser
    ```
+
+   Accounts live in the test project's database: register there as well, and
+   grant the admin role with the commands of `deployment.md`, section 5, using
+   the test project's session pooler URL.
 
    The script refuses to start when the api URL is not on port 6543, the
    migration URL not on port 5432, the storage backend not `supabase`, or the
@@ -157,7 +192,7 @@ request); the browser console shows no CSP violation.
 
 | Area | Offline | Supabase | Only a Vercel deployment |
 | --- | --- | --- | --- |
-| Every page, sign-in with GitHub, sessions, CSRF, the Origin check | yes | yes | |
+| Every page, registration and sign-in, sessions, CSRF, the Origin check | yes | yes | |
 | Builder, upload validation, mutations M1 to M12, reference verifier, OpenSSL CMS verification (with Windows OpenSSL 3.0.18) | yes | yes | |
 | Queue processing in batches, at most 5 runs at once, the page's own process call | yes (local loop) | yes (local loop, through the transaction pooler) | |
 | Coverage matrix, metadata diff, export, share links, admin page, account deletion | yes | yes | |
@@ -182,7 +217,7 @@ Run in this order, in either mode:
    its own `vite preview` on port 4317 with the production headers
    (`apps/web/playwright.config.ts`), next to the demo's port 4173.
 3. With the demo running, by hand in the browser: open the public demo run
-   set without signing in; sign in; build a reference container (SHA-256 and
+   set without signing in; register; build a reference container (SHA-256 and
    SHA-512, detached CMS signature); upload a container; mutate it (for
    example M1 and M8) and watch the runs finish; open the coverage matrix and
    switch hash algorithm and signature form; open a metadata diff with the
@@ -215,9 +250,12 @@ Run in this order, in either mode:
 
 | Symptom | Cause and fix |
 | --- | --- |
-| "port 8000/4173 is already in use" | an earlier demo still runs: `start-demo.ps1 -Stop` |
+| "port 8000/4173 is already in use" | an earlier demo still runs: `start-demo.ps1 -Stop`; or another `pnpm dev` terminal is open: Ctrl+C there |
 | "the service postgresql-x64-17 is Stopped" | start the service (administrator PowerShell) |
-| GitHub says "redirect_uri is not associated" | the OAuth app's callback must be exactly `http://localhost:4173/api/auth/github/callback` |
+| Registration or sign-in answers "Request check failed" | the page was opened on another origin than `COVERAGE_PUBLIC_URL`, or its CSRF cookie is gone: open `http://localhost:4173` and reload |
+| "Sign-in paused: too many attempts" | ten wrong passwords for one username (or thirty from one address) within 15 minutes; it ends with the 15-minute window, so wait for the time shown |
+| An account migrated from GitHub or Google sign-in (`github-<id>`, `google-<id>`) cannot sign in | it has no password yet: `manage reset-password <username>` |
+| The admin page says it is for the project admin only | grant the role: `manage set-admin <username>` |
 | Signed in, but every request is anonymous | the browser dropped the Secure cookie on http; use Chrome or Edge and open `http://localhost:4173`, not `127.0.0.1` |
 | Runs stay queued | the process-loop window shows the error; it needs the same settings as the api |
 | The process loop does not stop cleanly | Procrastinate cannot shut down gracefully on Windows; `-Stop` ends the process tree |

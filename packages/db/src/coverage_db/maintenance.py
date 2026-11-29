@@ -6,17 +6,20 @@
 - `purge_deleted_accounts`: accounts marked for deletion, or listed in the
   erasure ledger after a restore, with every row and object they own (hourly,
   so data is gone within 24 hours).
-- `expire_sessions`: idle sessions, abandoned sign-ins, old rate-limit windows.
+- `expire_sessions`: idle sessions and old rate-limit windows.
 - `expire_pending_uploads`: signed uploads never completed, with their objects.
 - `sweep_orphan_objects`: objects no row refers to, e.g. after a crash between
   a commit and an object removal.
 
 Each function commits its own transactions and removes objects only after the
-rows are gone.
+rows are gone. A storage failure never stops maintenance: it is logged, the
+step it happened in reports what it did before, and the next steps run.
 """
 
 import contextlib
 import datetime as dt
+import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from sqlalchemy import delete, or_
@@ -30,7 +33,6 @@ from coverage_db.erasure import apply_ledger, prune_ledger
 from coverage_db.models import (
     Container,
     Mutation,
-    OAuthState,
     PendingUpload,
     Run,
     RunAttachment,
@@ -42,6 +44,8 @@ from coverage_db.storage import LocalObjectStore, ObjectStore, StorageError, uni
 from coverage_db.uploads import expired_pending_uploads, pending_keys
 
 ORPHAN_GRACE = dt.timedelta(hours=1)
+
+logger = logging.getLogger("coverage_db.maintenance")
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,34 +148,44 @@ def purge_account(session: Session, store: ObjectStore, user_id: int, now: dt.da
     return True
 
 
-def purge_deleted_accounts(session: Session, store: ObjectStore, now: dt.datetime) -> int:
+def purge_deleted_accounts(
+    session: Session, store: ObjectStore, now: dt.datetime, ledger_key: bytes
+) -> int:
     """Remove every account marked for deletion, or listed in the erasure ledger.
 
     Accounts a restored backup brought back are found through the ledger
-    (coverage_db.erasure); ledger entries older than 8 days are then removed.
-    Returns the number of accounts removed.
+    (coverage_db.erasure, keyed with `ledger_key`); ledger entries older than
+    8 days are then removed. If the ledger cannot be read, the marked accounts
+    are still purged. Returns the number of accounts removed.
     """
-    apply_ledger(session, store, now)
+    try:
+        apply_ledger(session, store, now, ledger_key)
+    except StorageError:
+        session.rollback()
+        logger.warning("maintenance_storage_failed", extra={"step": "apply_ledger"})
     removed = 0
     for user_id in accounts_marked_for_deletion(session):
         session.rollback()  # end the read transaction before each purge
         if purge_account(session, store, user_id, now):
             removed += 1
-    prune_ledger(store, now)
+    try:
+        prune_ledger(store, now)
+    except StorageError:
+        logger.warning("maintenance_storage_failed", extra={"step": "prune_ledger"})
     return removed
 
 
 def expire_sessions(session: Session, now: dt.datetime) -> int:
-    """Delete idle sessions, expired sign-in states and old rate-limit windows."""
+    """Delete idle sessions and old rate-limit windows."""
     sessions = session.exec(delete(UserSession).where(col(UserSession.expires_at) <= now))
-    states = session.exec(delete(OAuthState).where(col(OAuthState.expires_at) <= now))
     windows = purge_windows(session, now)
     session.commit()
-    return int(sessions.rowcount or 0) + int(states.rowcount or 0) + windows
+    return int(sessions.rowcount or 0) + windows
 
 
 def expire_pending_uploads(session: Session, store: ObjectStore, now: dt.datetime) -> int:
-    """Delete uploads whose signed URL expired before they were completed, with their objects."""
+    """Delete upload rows whose signed URL expired (completed or not), with any object
+    still under their key."""
     with unit_of_work(session, store) as files:
         expired = expired_pending_uploads(session, now)
         if not expired:
@@ -203,12 +217,34 @@ def sweep_orphan_objects(
     return 0
 
 
-def run_maintenance(session: Session, store: ObjectStore, now: dt.datetime) -> MaintenanceReport:
-    """Every maintenance step, in order."""
+def _step(session: Session, name: str, step: Callable[[], int]) -> int:
+    """Run one step; a storage failure is logged and counted as nothing done."""
+    try:
+        return step()
+    except StorageError:
+        session.rollback()
+        logger.warning("maintenance_storage_failed", extra={"step": name})
+        return 0
+
+
+def run_maintenance(
+    session: Session, store: ObjectStore, now: dt.datetime, ledger_key: bytes
+) -> MaintenanceReport:
+    """Every maintenance step, in order; each runs even when an earlier one hit storage errors."""
     return MaintenanceReport(
-        expired_containers=purge_expired_uploads(session, store, now),
-        deleted_accounts=purge_deleted_accounts(session, store, now),
-        expired_sessions=expire_sessions(session, now),
-        expired_uploads=expire_pending_uploads(session, store, now),
-        orphan_objects=sweep_orphan_objects(session, store, now),
+        expired_containers=_step(
+            session, "expired_containers", lambda: purge_expired_uploads(session, store, now)
+        ),
+        deleted_accounts=_step(
+            session,
+            "deleted_accounts",
+            lambda: purge_deleted_accounts(session, store, now, ledger_key),
+        ),
+        expired_sessions=_step(session, "expired_sessions", lambda: expire_sessions(session, now)),
+        expired_uploads=_step(
+            session, "expired_uploads", lambda: expire_pending_uploads(session, store, now)
+        ),
+        orphan_objects=_step(
+            session, "orphan_objects", lambda: sweep_orphan_objects(session, store, now)
+        ),
     )

@@ -22,6 +22,12 @@ join pg_catalog.pg_roles r on r.oid = a.roleid
 join pg_catalog.pg_roles m on m.oid = a.member
 where r.rolname = 'coverage_app';
 
+-- 2c. The lab role's default search path is the lab schema.
+--                                                   Expect: {search_path=coverage}
+select rolconfig
+from pg_catalog.pg_roles
+where rolname = 'coverage_app';
+
 -- 3. The Data API roles cannot reach the schema.    Expect: f for every row
 select r.role, pg_catalog.has_schema_privilege(r.role, 'coverage', 'USAGE') as has_usage
 from (values ('anon'), ('authenticated'), ('service_role'), ('public')) as r(role)

@@ -1,7 +1,7 @@
 """SQLModel tables (PRD section 7, data model).
 
 Every user-owned table carries an indexed `owner_id`. Personal data is limited
-to the OAuth subject, display name and email on `user` (PRD section 8).
+to the username and display name on `user` (PRD section 8).
 Enumerations are stored as their string values with a CHECK constraint, not as
 native PostgreSQL enums, so adding a value is a constraint change only.
 
@@ -18,14 +18,13 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
 from sqlmodel.sql.sqltypes import UTCDateTime
 
+from coverage_db.credentials import USERNAME_MAX, USERNAME_SQL_PATTERN
 from coverage_db.enums import (
     AdapterMode,
     ContainerOrigin,
     HashAlgorithm,
     MutationId,
-    OAuthProvider,
     Result,
-    Role,
     RunStatus,
     SignatureForm,
     UploadPurpose,
@@ -44,6 +43,7 @@ SQLModel.metadata.naming_convention = NAMING_CONVENTION
 ENUM_LENGTH = 32
 DIGEST_LENGTH = 64
 TOKEN_HASH_LENGTH = 64
+PASSWORD_HASH_LENGTH = 255
 
 
 def autogenerate_includes(name: str | None, type_: str, parent_names: object) -> bool:
@@ -77,17 +77,31 @@ def _timestamp() -> UTCDateTime:
 
 
 class User(SQLModel, table=True):
-    """An account. Only the OAuth subject, display name and email are personal data."""
+    """An account. Only the username and display name are personal data.
+
+    The username is stored lower-case (coverage_db.credentials). The password
+    is stored only as an Argon2id PHC string; it is NULL for the system account
+    and, until the operator sets one, for an account migrated from OAuth sign-in
+    (migration 0004), so neither can sign in. The system account (`is_system`)
+    owns the public demonstration run set. `is_admin` is set only with
+    `python -m coverage_api.manage set-admin`.
+    """
 
     __tablename__ = "user"
-    __table_args__ = (sa.UniqueConstraint("provider", "subject"),)
+    __table_args__ = (
+        sa.CheckConstraint(f"username ~ '{USERNAME_SQL_PATTERN}'", name="username_format"),
+        sa.CheckConstraint(
+            "NOT is_system OR password_hash IS NULL", name="system_without_password"
+        ),
+    )
 
     id: int = Field(default=None, primary_key=True)
-    provider: OAuthProvider = Field(sa_type=enum_column(OAuthProvider, "oauth_provider"))
-    subject: str = Field(max_length=255)
+    username: str = Field(max_length=USERNAME_MAX, unique=True)
     display_name: str = Field(max_length=255)
-    email: str | None = Field(default=None, max_length=320)
-    role: Role = Field(default=Role.USER, sa_type=enum_column(Role, "user_role"))
+    password_hash: str | None = Field(default=None, max_length=PASSWORD_HASH_LENGTH)
+    password_changed_at: dt.datetime | None = Field(default=None, sa_type=_timestamp())
+    is_admin: bool = False
+    is_system: bool = False
     suspended_at: dt.datetime | None = Field(default=None, sa_type=_timestamp())
     deleted_at: dt.datetime | None = Field(default=None, sa_type=_timestamp(), index=True)
     created_at: dt.datetime = Field(default_factory=utcnow, sa_type=_timestamp())
@@ -104,21 +118,6 @@ class UserSession(SQLModel, table=True):
     csrf_token: str = Field(max_length=64)
     created_at: dt.datetime = Field(default_factory=utcnow, sa_type=_timestamp())
     last_seen_at: dt.datetime = Field(default_factory=utcnow, sa_type=_timestamp())
-    expires_at: dt.datetime = Field(sa_type=_timestamp(), index=True)
-
-
-class OAuthState(SQLModel, table=True):
-    """A sign-in in progress: state, PKCE verifier and nonce, single use, ten minutes."""
-
-    __tablename__ = "oauth_state"
-
-    id: int = Field(default=None, primary_key=True)
-    state_hash: str = Field(max_length=TOKEN_HASH_LENGTH, unique=True)
-    provider: OAuthProvider = Field(sa_type=enum_column(OAuthProvider, "oauth_state_provider"))
-    code_verifier: str = Field(max_length=128)
-    nonce: str = Field(max_length=64)
-    next_path: str = Field(max_length=512)
-    created_at: dt.datetime = Field(default_factory=utcnow, sa_type=_timestamp())
     expires_at: dt.datetime = Field(sa_type=_timestamp(), index=True)
 
 
@@ -199,13 +198,22 @@ class Run(SQLModel, table=True):
 
     `owner_id` owns the data (the run set or mutation owner). `requested_by_id`
     started the run; quotas count against it. They differ only for a re-run an
-    examiner starts from a shared run set.
+    examiner starts from a shared run set (`share_link_id` names the link): such
+    a run is shown with the run set but never becomes a matrix cell, and each
+    link allows one re-run of a run.
     """
 
     __tablename__ = "run"
     __table_args__ = (
         sa.Index("ix_run_requested_by_id_created_at", "requested_by_id", "created_at"),
         sa.Index("ix_run_requested_by_id_status", "requested_by_id", "status"),
+        sa.Index(
+            "uq_run_rerun_of_id_share_link_id",
+            "rerun_of_id",
+            "share_link_id",
+            unique=True,
+            postgresql_where=sa.text("share_link_id IS NOT NULL"),
+        ),
     )
 
     id: int = Field(default=None, primary_key=True)
@@ -233,6 +241,10 @@ class Run(SQLModel, table=True):
     rerun_of_id: int | None = Field(
         default=None, foreign_key="run.id", ondelete="SET NULL", index=True
     )
+    share_link_id: int | None = Field(
+        default=None, foreign_key="share_link.id", ondelete="SET NULL", index=True
+    )
+    """The share link an examiner's re-run was started through."""
     job_id: int | None = Field(default=None, sa_type=sa.BigInteger())
     created_at: dt.datetime = Field(default_factory=utcnow, sa_type=_timestamp(), index=True)
     queued_at: dt.datetime | None = Field(default=None, sa_type=_timestamp())
@@ -256,7 +268,13 @@ class RunAttachment(SQLModel, table=True):
 
 
 class PendingUpload(SQLModel, table=True):
-    """A signed upload URL issued for one object, until the upload is completed or expires."""
+    """A signed upload URL issued for one object, kept until the URL expires.
+
+    The row outlives completion (`completed_at`): the signed URL stays usable
+    until `expires_at`, so its key is kept out of the orphan sweep and its
+    `max_bytes` stays reserved against the storage quota until maintenance
+    removes the row and whatever object is under the key.
+    """
 
     __tablename__ = "pending_upload"
 
@@ -270,13 +288,15 @@ class PendingUpload(SQLModel, table=True):
     run_id: int | None = Field(default=None, foreign_key="run.id", ondelete="CASCADE", index=True)
     created_at: dt.datetime = Field(default_factory=utcnow, sa_type=_timestamp())
     expires_at: dt.datetime = Field(sa_type=_timestamp(), index=True)
+    completed_at: dt.datetime | None = Field(default=None, sa_type=_timestamp())
 
 
 class RateLimitWindow(SQLModel, table=True):
-    """Requests per client address in one fixed minute (PRD section 9).
+    """One counter in one fixed window (coverage_db.rate_limit): requests per client
+    address and minute (PRD section 9), sign-in failures and registrations (ADR 0007).
 
-    The address is stored only as a keyed hash, and rows older than a few
-    minutes are removed by maintenance.
+    What is counted is stored only as a keyed hash, and maintenance removes rows
+    once the longest window (one hour) has ended.
     """
 
     __tablename__ = "rate_limit_window"
@@ -330,7 +350,6 @@ USER_OWNED_TABLES = (
 ALL_TABLES = (
     User,
     UserSession,
-    OAuthState,
     Container,
     Mutation,
     Verifier,

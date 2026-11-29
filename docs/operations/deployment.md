@@ -220,12 +220,12 @@ not configured.
 | `COVERAGE_SUPABASE_URL` | no | `https://<project-ref>.supabase.co` |
 | `COVERAGE_STORAGE_BUCKET` | no | `containers` |
 | `COVERAGE_SUPABASE_SERVICE_KEY` | yes | the project's service key (dashboard > API keys) |
-| `COVERAGE_INTERNAL_SECRET` | yes | the value of Vault secret `coverage_internal_secret` (step 4) |
+| `COVERAGE_INTERNAL_SECRET` | yes | the value of Vault secret `coverage_internal_secret` (step 4). It also keys the erasure ledger: rotate it only when no account deletion was requested in the last 8 days (`backup-and-restore.md`, section 1) |
 | `COVERAGE_PUBLIC_URL` | no | the deployment origin, e.g. `https://<project>.vercel.app` |
-| `COVERAGE_GITHUB_CLIENT_ID` / `COVERAGE_GITHUB_CLIENT_SECRET` | secret: yes | section 5 |
-| `COVERAGE_GOOGLE_CLIENT_ID` / `COVERAGE_GOOGLE_CLIENT_SECRET` | secret: yes | section 5 |
-| `COVERAGE_ADMIN_SUBJECTS` | no | e.g. `github:12345678` |
 | `COVERAGE_LOG_LEVEL` | no | `INFO` |
+| `COVERAGE_TRUSTED_IP_HEADER` | no | `x-real-ip` on Vercel, so the per-IP rate limit sees the client address (IPv6 clients are limited per /64); leave unset elsewhere |
+| `COVERAGE_PROCESS_BUDGET_SECONDS` | no | time budget of one `pg_cron` batch, default `25` (allowed 1–200, well below the function's `maxDuration` of 300 s) |
+| `COVERAGE_DATABASE_SCHEMA` | no | `coverage` (the default; must match `infra/supabase/02-schema.sql`) |
 | `VITE_COVERAGE_STORAGE_ORIGIN` | no | the Supabase project origin; read by the web build and by the install-step check |
 | `ENABLE_EXPERIMENTAL_COREPACK` | no | `1` |
 
@@ -237,28 +237,35 @@ reaches the browser either way, but npm packages that run during the web build
 could read them. `--ignore-scripts` and the denylist check limit that risk;
 they do not remove it.
 
-## 5. OAuth applications
+## 5. Accounts and the first admin
 
-The redirect URIs are on the Vercel origin (one origin for web and api):
+Accounts are local: a username and a password, stored as an Argon2id hash
+(`docs/adr/0007-local-accounts.md`). Sign-in needs no setting, provider
+application or callback URL. Registration is open to every visitor, limited
+per client address (PRD section 9).
 
-| Provider | Redirect (callback) URI |
-| --- | --- |
-| GitHub | `${COVERAGE_PUBLIC_URL}/api/auth/github/callback` |
-| Google | `${COVERAGE_PUBLIC_URL}/api/auth/google/callback` |
+The admin role is never given through the web or an environment variable.
+Register the owner's account in the browser, then grant the role from a
+developer machine through the session pooler (PowerShell). The commands below
+use only the database; the storage directory is a placeholder the command
+needs to start and never writes a file into:
 
-GitHub: Settings > Developer settings > OAuth Apps > New OAuth App. Homepage
-URL `${COVERAGE_PUBLIC_URL}`, Authorization callback URL as above. Generate a
-client secret.
+```powershell
+$env:COVERAGE_DATABASE_URL = '<session pooler URL, port 5432>'
+$env:COVERAGE_PUBLIC_URL = 'https://<project>.vercel.app'
+$env:COVERAGE_STORAGE_BACKEND = 'local'
+$env:COVERAGE_STORAGE_DIR = Join-Path $env:TEMP 'coverage-manage'
+uv run --locked --package coverage-api python -m coverage_api.manage set-admin <username>
+Remove-Item Env:COVERAGE_DATABASE_URL, Env:COVERAGE_PUBLIC_URL, Env:COVERAGE_STORAGE_BACKEND, Env:COVERAGE_STORAGE_DIR
+```
 
-Google: Google Cloud console > APIs & Services. OAuth consent screen
-(external; scopes `openid`, `email`, `profile`), then Credentials > Create
-credentials > OAuth client ID > Web application, with the redirect URI above
-under "Authorized redirect URIs".
-
-Admin subjects are stable provider user IDs: the numeric GitHub `id` from
-`https://api.github.com/users/<login>`, or Google's `sub`, stored with the
-account after its first sign-in. Use separate OAuth apps for the Windows
-demonstration (`windows-demo.md`); never reuse production credentials.
+With the same variables, `manage set-admin <username> --revoke` takes the role
+away, and `manage reset-password <username>` sets a new password for a user
+who forgot theirs (it asks twice without echoing; `--generate` prints a random
+one once). A reset ends every session of the account. There is no reset by
+email: the lab collects no email addresses. Accounts that signed in through
+GitHub or Google before migration 0004 are named `github-<id>` or
+`google-<id>` and have no password until they are reset this way.
 
 ## 6. First deployment
 
@@ -291,9 +298,11 @@ demonstration (`windows-demo.md`); never reuse production credentials.
 
 6. Supabase step 5, then the checks: `GET /api/health` answers,
    `cron.job_run_details` shows succeeded runs and `net._http_response` shows
-   status 200 after a few minutes, sign-in works with both providers, an
+   status 200 after a few minutes, registration and sign-in work, an
    upload of a 25 MB container succeeds (it goes to Storage, not through the
    function), and a queued run finishes.
+7. Register the owner's account in the browser and grant it the admin role
+   (section 5).
 
 ## 7. Upgrades and rollback
 
@@ -307,11 +316,12 @@ change, restore the dump taken before it (`backup-and-restore.md`).
 
 - `GET /api/health`: the api is up and the database answers.
 - Vercel dashboard > the deployment > Logs: the function's structured JSON
-  logs (events only, never file contents, tokens or email addresses).
+  logs (events only, never file contents, tokens, passwords or usernames).
 - Supabase: `cron.job_run_details` (schedule runs) and `net._http_response`
   (HTTP status of each call), as in `05-verify.sql`.
-- Admin page (accounts in `COVERAGE_ADMIN_SUBJECTS`): queue depth and
-  failures, users and quotas, and the verifier adapter health.
+- Admin page (accounts given the role with `manage set-admin`, section 5):
+  queue depth and failures, users and quotas, the audit log and the verifier
+  adapter health.
 
 **Does the Vercel Python runtime have `openssl`?** (PRD section 12). The
 reference verifier needs the OpenSSL command line for detached CMS. After the

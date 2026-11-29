@@ -1,26 +1,27 @@
 """The FastAPI application factory.
 
-Run in production as `uvicorn coverage_api.main:app --workers 1` behind Caddy
-with `--proxy-headers --forwarded-allow-ips 127.0.0.1`, at https://api.<domain>
-(docs/adr/0005-hosting.md). The web app at COVERAGE_WEB_ORIGIN is the only
-CORS origin, with credentials. The per-IP rate limit is kept in process
-memory: one Uvicorn worker process enforces 120 requests per minute exactly;
-with N worker processes a client could reach N times that.
+On Vercel the api is a Python 3.13 function that serves /api/* on the same
+origin as the web (docs/adr/0005-hosting.md); locally it runs as
+`uvicorn coverage_api.main:app`. Creating the app opens no connection.
+
+Middleware, outermost first: request log, per-address rate limit (counted in
+PostgreSQL, so it holds across function instances), Origin check, the JSON
+form of the body-limit response, then the routes. There is no CORS: the web
+and the api share one origin.
 """
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from starlette.middleware.cors import CORSMiddleware
 
 from coverage_api import __version__
 from coverage_api.context import ApiContext
 from coverage_api.errors import install_handlers
 from coverage_api.middleware import (
     ContentTooLargeMiddleware,
+    DatabaseRateLimiter,
     OriginCheckMiddleware,
-    RateLimiter,
     RateLimitMiddleware,
     RequestLogMiddleware,
 )
@@ -31,27 +32,28 @@ from coverage_api.routes import (
     containers,
     demo,
     health,
+    internal,
     mutations,
     reference,
     run_sets,
     runs,
     shared,
+    storage_local,
 )
 from coverage_api.routes.common import JSON_BODY_LIMIT
 from coverage_db.settings import get_api_settings
+from coverage_db.storage import LocalObjectStore
 
 DESCRIPTION = (
     "HTTP API of AFF4-L Coverage Lab: build and upload AFF4-L v1.0 Alpha evidence "
     "containers, apply one mutation at a time, run verifiers and read the coverage "
     'matrix. Errors are JSON objects `{"error": {"code", "message", "details"}}`. '
     "State-changing requests need the session cookie, the `X-CSRF-Token` header and an "
-    "`Origin` header equal to the site's public URL."
+    "`Origin` header equal to the site's public URL. Registration and sign-in have no "
+    "session yet: their `X-CSRF-Token` repeats the `coverage_csrf` cookie that `GET /api/me` "
+    "sets. Accounts are local (username and password). Files go to and from storage "
+    "through short-lived signed URLs."
 )
-
-
-CORS_METHODS = ("GET", "POST", "DELETE")
-CORS_HEADERS = ("Content-Type", "X-CSRF-Token")
-CORS_EXPOSED_HEADERS = ("Content-Disposition", "Retry-After", "X-Request-ID")
 
 
 def create_app(context: ApiContext | None = None) -> FastAPI:
@@ -60,7 +62,8 @@ def create_app(context: ApiContext | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        resolved.storage.ensure_root()
+        if isinstance(resolved.store, LocalObjectStore):
+            resolved.store.ensure_root()
         yield
         resolved.engine.dispose()
 
@@ -87,23 +90,23 @@ def create_app(context: ApiContext | None = None) -> FastAPI:
         shared,
         demo,
         admin,
+        internal,
+        storage_local,
     ):
-        # Request bodies are limited to 1 MiB; upload routes raise their own limit.
+        # Request bodies are limited to 1 MiB; routes that take more raise their own limit.
         app.include_router(module.router, max_body_size=JSON_BODY_LIMIT)
-    # Added innermost first. Outermost to innermost: request log, CORS (so refusals
-    # below still carry CORS headers for the web origin), rate limit, Origin check,
-    # the JSON form of the body-limit response, then the routes.
+    # Added innermost first.
     app.add_middleware(ContentTooLargeMiddleware)
-    app.add_middleware(OriginCheckMiddleware, allowed_origin=resolved.settings.web_origin)
-    app.add_middleware(RateLimitMiddleware, limiter=RateLimiter(resolved.rate_limit_per_minute))
+    app.add_middleware(OriginCheckMiddleware, allowed_origin=resolved.settings.public_url)
     app.add_middleware(
-        CORSMiddleware,
-        allow_origins=[resolved.settings.web_origin],
-        allow_credentials=True,
-        allow_methods=list(CORS_METHODS),
-        allow_headers=list(CORS_HEADERS),
-        expose_headers=list(CORS_EXPOSED_HEADERS),
-        max_age=600,
+        RateLimitMiddleware,
+        limiter=DatabaseRateLimiter(
+            resolved.engine,
+            resolved.rate_limit_key,
+            resolved.rate_limit_per_minute,
+            resolved.clock,
+        ),
+        trusted_header=resolved.settings.trusted_ip_header,
     )
     app.add_middleware(RequestLogMiddleware, cookies=resolved.cookies)
     return app

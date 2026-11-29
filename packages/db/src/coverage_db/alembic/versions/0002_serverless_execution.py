@@ -82,9 +82,19 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    waiting = (
+        op.get_bind()
+        .execute(sa.text("SELECT count(*) FROM run WHERE status = 'awaiting_import'"))
+        .scalar_one()
+    )
+    if waiting:
+        raise RuntimeError(
+            f"Downgrade to 0001 refused: {waiting} runs wait for an imported manifest "
+            "(status awaiting_import), which revision 0001 cannot represent. Import or "
+            "delete them first."
+        )
     op.drop_table("rate_limit_window")
     op.drop_table("pending_upload")
-    op.execute("UPDATE run SET status = 'pending' WHERE status = 'awaiting_import'")
     op.drop_constraint(op.f("ck_run_run_status"), "run", type_="check")
     op.create_check_constraint(op.f("ck_run_run_status"), "run", _in("status", OLD_STATUSES))
     op.drop_column("run", "attempts")

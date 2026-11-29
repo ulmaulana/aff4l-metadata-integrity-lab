@@ -4,6 +4,7 @@ import {
   CSRF_HEADER,
   MissingCsrfTokenError,
   NetworkError,
+  UnexpectedResponseError,
   apiFetch,
   parseErrorBody,
   readCookie,
@@ -180,6 +181,19 @@ describe("apiFetch", () => {
     expect(error.body).toBe("Bad gateway");
     expect(error.code).toBeNull();
     expect(error.details).toBeNull();
+  });
+
+  it("names method, path and content type when a 2xx answer is not JSON", async () => {
+    fetchMock.mockResolvedValue(
+      new Response("<!doctype html>", { status: 200, headers: { "Content-Type": "text/html" } }),
+    );
+
+    const error = await apiFetch("/api/example").catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(UnexpectedResponseError);
+    expect((error as UnexpectedResponseError).message).toBe(
+      "GET /api/example answered with text/html instead of JSON",
+    );
   });
 
   it("wraps transport failures in NetworkError", async () => {

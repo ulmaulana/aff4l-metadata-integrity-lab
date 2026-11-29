@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CONTAINER_UPLOAD_LIMIT,
+  PENDING_UPLOADS_NOTE,
   UploadFailure,
   parseUploadTicket,
-  resolveUploadUrl,
   uploadContainer,
 } from "../../src/api/uploads";
 import { FakeXhr } from "./fake-xhr";
+import { resolveSignedUrl } from "../../src/api/client";
 
 const STORAGE = "https://abcdefgh.supabase.co";
 const fetchMock = vi.fn<typeof fetch>();
@@ -72,13 +73,13 @@ afterEach(() => {
   document.cookie = "coverage_csrf=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/";
 });
 
-describe("resolveUploadUrl", () => {
+describe("resolveSignedUrl", () => {
   it("accepts this origin under /api/ and the configured storage origin", () => {
-    expect(resolveUploadUrl("/api/storage/uploads/u-1", "").href).toBe(
+    expect(resolveSignedUrl("/api/storage/uploads/u-1", "").href).toBe(
       `${window.location.origin}/api/storage/uploads/u-1`,
     );
     expect(
-      resolveUploadUrl(`${STORAGE}/storage/v1/object/upload/sign/x?token=t`, STORAGE).origin,
+      resolveSignedUrl(`${STORAGE}/storage/v1/object/upload/sign/x?token=t`, STORAGE).origin,
     ).toBe(STORAGE);
   });
 
@@ -90,7 +91,7 @@ describe("resolveUploadUrl", () => {
     ["http://abcdefgh.supabase.co/upload", "http://abcdefgh.supabase.co"],
     ["https://user:pw@abcdefgh.supabase.co/upload", STORAGE],
   ])("rejects %j with storage origin %j", (raw, storage) => {
-    expect(() => resolveUploadUrl(raw, storage)).toThrow(TypeError);
+    expect(() => resolveSignedUrl(raw, storage)).toThrow(TypeError);
   });
 });
 
@@ -142,12 +143,7 @@ describe("uploadContainer", () => {
     request.progress(1024, 2048);
     request.respond(200);
 
-    await expect(done).resolves.toEqual({
-      id: 7,
-      displayName: "upload-test.aff4",
-      digest: "ab".repeat(32),
-      size: 2048,
-    });
+    await expect(done).resolves.toEqual(recorded);
     expect(steps).toEqual(["prepare", "send", "check"]);
     expect(progress).toEqual([
       [0, 2048],
@@ -161,6 +157,8 @@ describe("uploadContainer", () => {
     const [, startInit] = fetchMock.mock.calls[0] ?? [];
     expect(startInit?.method).toBe("POST");
     expect(new Headers(startInit?.headers).get("X-CSRF-Token")).toBe("csrf-token");
+    // UploadStart: the file name is for display only, the size is checked against the quota.
+    expect(startInit?.body).toBe('{"file_name":"upload-test.aff4","size":2048}');
   });
 
   it("sends to the storage origin when the build allows it", async () => {
@@ -242,6 +240,35 @@ describe("uploadContainer", () => {
     expect(error.message).toBe(
       "Reading the container failed: the container has more than 2,000 members.",
     );
+  });
+
+  it("explains at the start that pending uploads count against the storage quota", async () => {
+    // The api's quota refusal; its numbers include the reservations of started uploads.
+    fetchMock.mockResolvedValueOnce(
+      json(
+        {
+          error: {
+            code: "quota_exceeded",
+            message:
+              "Storage quota reached: this needs 25.0 MiB and 5.0 MiB of 200.0 MiB remain. Delete containers to free space.",
+            details: { kind: "storage", limit: 200 * 1024 * 1024, used: 0, requested: 0 },
+          },
+        },
+        409,
+      ),
+    );
+    const error = (await uploadContainer(fileOfSize(2048), { storageOrigin: "" }).catch(
+      (caught: unknown) => caught,
+    )) as UploadFailure;
+    expect(error.step).toBe("prepare");
+    expect(error.message).toBe(
+      "Storage quota reached: this needs 25.0 MiB and 5.0 MiB of 200.0 MiB remain. Delete containers to free space. " +
+        PENDING_UPLOADS_NOTE,
+    );
+    expect(PENDING_UPLOADS_NOTE).toBe(
+      "Uploads that were started but not completed count against the storage quota too: each reserves its full limit (25.0 MB for a container, 5.0 MB for a screenshot or log) until its upload link expires.",
+    );
+    expect(FakeXhr.instances).toHaveLength(0);
   });
 
   it("asks a signed-out visitor to sign in", async () => {

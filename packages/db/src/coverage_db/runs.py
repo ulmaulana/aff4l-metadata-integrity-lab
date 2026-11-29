@@ -11,25 +11,34 @@ per requester at once) -> `running` (claimed by a batch) -> `finished`.
 
 At most 5 runs execute at once across the service: `claim_run` checks and
 claims in one transaction, serialized by a transaction-scoped advisory lock.
-A run left `running` by a batch that was cut off is queued again once, and the
-second time it ends as Error with the reason (`recover_stalled_runs`).
+`recover_stalled_runs` handles runs a batch lost: a run left `running` by a
+batch that was cut off, or a `queued` run whose job failed, vanished or hangs
+in `doing`, is queued again once, and the second time it ends as Error with
+the reason.
+
+An examiner's re-run (requested through a share link) belongs to the run set
+but never becomes one of its matrix cells: `run_set_matrix` reads only runs
+the owner requested.
 """
 
 import datetime as dt
+import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from sqlalchemy import ColumnElement, func, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import aliased
 from sqlmodel import Session, col, select
 
-from coverage_core.adapters.base import AdapterOutcome, VerifierAdapter
+from coverage_core.adapters.base import AdapterHealth, AdapterOutcome, VerifierAdapter
+from coverage_core.capability import CapabilityTable, Protection
 from coverage_core.coverage import Matrix, RunCell, build_matrix
 from coverage_core.mutations import Recipe
 from coverage_core.profile import Profile
+from coverage_core.results import Support
 from coverage_core.runs import (
     ImportRejected,
     ImportTarget,
@@ -37,7 +46,7 @@ from coverage_core.runs import (
     accept_imported_manifest,
     build_manifest,
 )
-from coverage_db.enums import AdapterMode, MutationId, Result, RunStatus
+from coverage_db.enums import AdapterMode, MutationId, Result, RunStatus, Verdict
 from coverage_db.models import Container, Mutation, Run, RunSet, Verifier
 from coverage_db.paging import Page, clamp
 from coverage_db.queue import RunDeferrer, queue_for
@@ -67,6 +76,7 @@ class RunFilters:
     run_set_id: int | None = None
     mutation_id: int | None = None
     status: RunStatus | None = None
+    baseline_verdict: Verdict | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,6 +199,7 @@ def create_run(
     now: dt.datetime,
     run_set_id: int | None = None,
     rerun_of_id: int | None = None,
+    share_link_id: int | None = None,
 ) -> Run:
     """A run of a mutation under the profile the mutation was prepared for."""
     if mutation.owner_id != owner_id:
@@ -205,6 +216,7 @@ def create_run(
         manual=verifier.mode is AdapterMode.MANUAL,
         requested_by_id=requested_by_id,
         rerun_of_id=rerun_of_id,
+        share_link_id=share_link_id,
         created_at=now,
     )
     session.add(run)
@@ -225,17 +237,21 @@ def get_run(
     return session.exec(statement).first()
 
 
-def get_run_for_participant(
-    session: Session, user_id: int, run_id: int, *, for_update: bool = False
-) -> Run | None:
-    """A run the user owns or requested (an examiner's re-run in a shared run set)."""
-    statement = select(Run).where(
-        Run.id == run_id,
-        (col(Run.owner_id) == user_id) | (col(Run.requested_by_id) == user_id),
-    )
-    if for_update:
-        statement = statement.with_for_update()
-    return session.exec(statement).first()
+def link_rerun_exists(session: Session, run_id: int, share_link_id: int) -> bool:
+    """Whether an examiner already re-ran this run through this share link."""
+    found = session.exec(
+        select(Run.id).where(Run.rerun_of_id == run_id, Run.share_link_id == share_link_id)
+    ).first()
+    return found is not None
+
+
+def run_statuses(session: Session, run_ids: Iterable[int]) -> dict[int, RunStatus]:
+    """The status of each run by id (the caller has checked access to the runs)."""
+    ids = sorted(set(run_ids))
+    if not ids:
+        return {}
+    rows = session.exec(select(Run.id, Run.status).where(col(Run.id).in_(ids))).all()
+    return {int(run_id): RunStatus(status) for run_id, status in rows}
 
 
 def get_run_in_run_set(session: Session, run_set_id: int, run_id: int) -> RunRow | None:
@@ -262,6 +278,8 @@ def _filter_conditions(filters: RunFilters) -> list[ColumnElement[bool]]:
         conditions.append(col(Run.mutation_id) == filters.mutation_id)
     if filters.status is not None:
         conditions.append(col(Run.status) == filters.status)
+    if filters.baseline_verdict is not None:
+        conditions.append(col(Run.baseline_verdict) == filters.baseline_verdict)
     return conditions
 
 
@@ -332,7 +350,7 @@ def status_counts(session: Session, scope: ColumnElement[bool]) -> dict[RunStatu
 
 
 def _defer(session: Session, defer: RunDeferrer, run: Run, delay: dt.timedelta | None) -> None:
-    run.job_id = defer(session, run.id, queue=queue_for(run.run_set_id), delay=delay)
+    run.job_id = defer(session, run.id, queue=queue_for(run.run_set_id, run.owner_id), delay=delay)
     session.add(run)
 
 
@@ -515,6 +533,50 @@ def error_manifest(
     )
 
 
+def recorded_adapter(verifier: Verifier) -> VerifierAdapter:
+    """The verifier as its row recorded it, for an Error manifest when its adapter is gone.
+
+    It never runs anything: it only names the verifier version and carries the
+    capability table stored with the row, so the manifest is classified as any
+    other run of that version would be.
+    """
+    stored = verifier.capability_table
+    raw = stored.get("protections", {})
+    protections = {
+        protection: Support(str(raw.get(protection.value, Support.UNKNOWN.value)))
+        for protection in Protection
+    }
+    table = CapabilityTable(
+        verifier=verifier.key,
+        display_name=verifier.display_name,
+        version=verifier.version,
+        mode=verifier.mode,
+        confirmed=verifier.confirmed,
+        source=str(stored.get("source", "")),
+        protections=protections,
+    )
+
+    def capabilities(self: VerifierAdapter) -> CapabilityTable:
+        return table
+
+    def health(self: VerifierAdapter) -> AdapterHealth:
+        return AdapterHealth(False, "the adapter of this verifier version is not registered")
+
+    recorded = type(
+        "RecordedVerifier",
+        (VerifierAdapter,),
+        {
+            "key": verifier.key,
+            "display_name": verifier.display_name,
+            "version": verifier.version,
+            "mode": verifier.mode,
+            "capabilities": property(capabilities),
+            "health": health,
+        },
+    )
+    return cast(VerifierAdapter, recorded())
+
+
 @dataclass
 class Recovery:
     requeued: list[int] = field(default_factory=list)
@@ -522,7 +584,7 @@ class Recovery:
 
 
 def _close_job(session: Session, job_id: int | None) -> None:
-    """Mark the job of a cut-off run failed with Procrastinate's own SQL function."""
+    """Mark a lost run's job failed with Procrastinate's own SQL function, if it is open."""
     if job_id is None:
         return
     status = (
@@ -536,6 +598,42 @@ def _close_job(session: Session, job_id: int | None) -> None:
         )
 
 
+_LOST_QUEUED_RUNS = text(
+    """
+    SELECT r.id FROM run r
+    LEFT JOIN procrastinate_jobs j ON j.id = r.job_id
+    WHERE r.status = 'queued' AND (
+        j.id IS NULL
+        OR j.status IN ('succeeded', 'failed', 'cancelled', 'aborted')
+        OR (
+            j.status = 'doing'
+            AND coalesce(
+                (SELECT max(e.at) FROM procrastinate_events e
+                 WHERE e.job_id = j.id AND e.type = 'started'),
+                '-infinity'::timestamptz
+            ) < :cutoff
+        )
+    )
+    ORDER BY r.id
+    """
+)
+
+
+def _give_up(
+    session: Session,
+    defer: RunDeferrer,
+    run: Run,
+    adapter: VerifierAdapter,
+    reason: str,
+    now: dt.datetime,
+    recovery: Recovery,
+) -> None:
+    store_manifest(session, run, error_manifest(session, run, adapter, reason, now), now)
+    if run.requested_by_id is not None:
+        promote_pending_runs(session, defer, run.requested_by_id, now)  # frees the queue slot
+    recovery.failed.append(run.id)
+
+
 def recover_stalled_runs(
     session: Session,
     defer: RunDeferrer,
@@ -544,41 +642,67 @@ def recover_stalled_runs(
     *,
     stalled_after: dt.timedelta,
 ) -> Recovery:
-    """Runs left running by a batch that was cut off: queue once more, then record Error."""
+    """Runs a batch lost: queue each once more, then record Error with the reason.
+
+    - `running` for longer than `stalled_after`: the batch was cut off.
+    - `queued` with a job that failed, finished or vanished, or that has been
+      `doing` for longer than `stalled_after`: the job ended before the run
+      was claimed (for example a dropped connection).
+
+    Every loss counts as an attempt; at MAX_ATTEMPTS the run is recorded as
+    Error. A run whose verifier version has no registered adapter any more is
+    recorded as Error at once. The caller commits.
+    """
     recovery = Recovery()
-    stalled = session.exec(
+    cutoff = now - stalled_after
+    lost_queued = list(
+        session.connection().execute(_LOST_QUEUED_RUNS, {"cutoff": cutoff}).scalars()
+    )
+    lost = session.exec(
         select(Run, Verifier)
         .join(Verifier, col(Verifier.id) == col(Run.verifier_id))
-        .where(Run.status == RunStatus.RUNNING, col(Run.started_at) < now - stalled_after)
+        .where(
+            ((col(Run.status) == RunStatus.RUNNING) & (col(Run.started_at) < cutoff))
+            | ((col(Run.status) == RunStatus.QUEUED) & col(Run.id).in_(lost_queued))
+        )
         .order_by(col(Run.id))
         .with_for_update(of=col(Run.id), skip_locked=True)
     ).all()
-    for run, verifier in stalled:
+    for run, verifier in lost:
+        cut_off = run.status is RunStatus.RUNNING
         _close_job(session, run.job_id)
         adapter = adapters.get(verifier.key)
-        if run.attempts < MAX_ATTEMPTS and adapter is not None:
-            run.status = RunStatus.QUEUED
-            run.started_at = None
-            run.queued_at = now
-            session.add(run)
-            session.flush()
-            _defer(session, defer, run, None)
-            recovery.requeued.append(run.id)
-            continue
         if adapter is None:
+            _give_up(
+                session,
+                defer,
+                run,
+                recorded_adapter(verifier),
+                f"the verifier {verifier.display_name} {verifier.version} is no longer "
+                "available in the service",
+                now,
+                recovery,
+            )
             continue
-        manifest = error_manifest(
-            session,
-            run,
-            adapter,
-            f"the run was cut off {run.attempts} times before it finished "
-            "(the processing batch ran out of time)",
-            now,
-        )
-        store_manifest(session, run, manifest, now)
-        if run.requested_by_id is not None:
-            promote_pending_runs(session, defer, run.requested_by_id, now)
-        recovery.failed.append(run.id)
+        if not cut_off:
+            run.attempts += 1  # a claim increments it; a lost job never reached the claim
+        if run.attempts >= MAX_ATTEMPTS:
+            reason = (
+                f"the run was cut off {run.attempts} times before it finished "
+                "(the processing batch ran out of time)"
+                if cut_off
+                else f"its queue job ended {run.attempts} times before the run started "
+                "(for example a dropped database connection)"
+            )
+            _give_up(session, defer, run, adapter, reason, now, recovery)
+            continue
+        run.status = RunStatus.QUEUED
+        run.started_at = None
+        run.queued_at = now
+        session.add(run)
+        session.flush()
+        _defer(session, defer, run, None)
+        recovery.requeued.append(run.id)
     session.flush()
     return recovery
 
@@ -637,7 +761,11 @@ class ImportFailed(Exception):
         self.problems = list(problems)
 
 
-def _manifest_key(data: Mapping[str, Any]) -> tuple[str, str, str, str] | None:
+ImportKey = tuple[str, str, str, str, str]
+"""(mutation, verifier, hash algorithm, signature form, recipe digest)."""
+
+
+def _manifest_key(data: Mapping[str, Any]) -> ImportKey | None:
     profile = data.get("profile")
     if not isinstance(profile, Mapping):
         return None
@@ -646,10 +774,15 @@ def _manifest_key(data: Mapping[str, Any]) -> tuple[str, str, str, str] | None:
         data.get("verifier"),
         profile.get("hash_algorithm"),
         profile.get("signature_form"),
+        data.get("recipe_digest"),
     )
     if not all(isinstance(value, str) for value in values):
         return None
-    return (str(values[0]), str(values[1]), str(values[2]), str(values[3]))
+    return cast(ImportKey, tuple(str(value) for value in values))
+
+
+def _canonical(data: Mapping[str, Any]) -> str:
+    return json.dumps(data, sort_keys=True, separators=(",", ":"), default=str)
 
 
 def import_manifests(
@@ -661,55 +794,71 @@ def import_manifests(
 ) -> list[Run]:
     """Attach manifests made by the CLI to the run set's runs waiting for an import.
 
-    Each manifest is matched to a run by (mutation, verifier, profile) and must
-    pass coverage_core's checks (recipe, source and mutated digests, profile,
-    specification revision, a known verifier version); its result is computed
-    again from the service's capability table. If any manifest is rejected,
-    nothing is stored and ImportFailed lists every reason. The caller commits.
+    A manifest is matched by (mutation, verifier, profile, recipe digest) and
+    tried against every waiting run with that key, in run order, until
+    coverage_core accepts it for one (recipe, source and mutated digests,
+    profile, specification revision, a known verifier version); its result is
+    computed again from the service's capability table. The order of the
+    manifests does not matter, and a manifest sent twice in one request is
+    refused. If any manifest is refused, nothing is stored and ImportFailed
+    lists every reason. The caller commits.
     """
     waiting = session.exec(
-        select(Run, Verifier)
+        select(Run, Verifier, Mutation)
         .join(Verifier, col(Verifier.id) == col(Run.verifier_id))
+        .join(Mutation, col(Mutation.id) == col(Run.mutation_id))
         .where(Run.run_set_id == run_set_id, Run.status == RunStatus.AWAITING_IMPORT)
         .order_by(col(Run.id))
         .with_for_update(of=col(Run.id))
     ).all()
-    available: dict[tuple[str, str, str, str], list[Run]] = {}
-    for run, verifier in waiting:
-        run_key = (
+    available: dict[ImportKey, list[Run]] = {}
+    for run, verifier, mutation in waiting:
+        run_key: ImportKey = (
             run.catalog_id.value,
             verifier.key,
             run.hash_algorithm.value,
             run.signature_form.value,
+            mutation.recipe_digest,
         )
         available.setdefault(run_key, []).append(run)
     problems: list[ImportProblem] = []
     accepted: list[tuple[Run, RunManifest]] = []
+    seen: dict[str, int] = {}
     for index, data in enumerate(manifests):
         key = _manifest_key(data)
         if key is None:
             problems.append(ImportProblem(index, "not a run manifest"))
             continue
+        canonical = _canonical(data)
+        if canonical in seen:
+            problems.append(ImportProblem(index, f"the same manifest as number {seen[canonical]}"))
+            continue
+        seen[canonical] = index
         candidates = available.get(key, [])
         if not candidates:
             problems.append(
                 ImportProblem(
                     index,
-                    f"no run of {key[1]} for {key[0]} under {key[2]}/{key[3]} waits for an import",
+                    f"no run of {key[1]} for {key[0]} under {key[2]}/{key[3]} with this "
+                    "recipe waits for an import",
                 )
             )
             continue
-        run = candidates[0]
-        recipe, mutated_digest = _run_context(session, run)
-        try:
-            manifest = accept_imported_manifest(
-                data, ImportTarget(recipe, mutated_digest, run_profile(run)), adapters
-            )
-        except ImportRejected as error:
-            problems.append(ImportProblem(index, str(error)))
-            continue
-        candidates.pop(0)
-        accepted.append((run, manifest))
+        first_error: str | None = None
+        for run in candidates:
+            recipe, mutated_digest = _run_context(session, run)
+            try:
+                manifest = accept_imported_manifest(
+                    data, ImportTarget(recipe, mutated_digest, run_profile(run)), adapters
+                )
+            except ImportRejected as error:
+                first_error = first_error or str(error)
+                continue
+            candidates.remove(run)
+            accepted.append((run, manifest))
+            break
+        else:
+            problems.append(ImportProblem(index, first_error or "rejected"))
     if problems:
         raise ImportFailed(problems)
     for run, manifest in accepted:
@@ -748,6 +897,9 @@ def matrix_columns(run_set: RunSet, rows: Iterable[RunRow]) -> list[str]:
 def run_set_matrix(session: Session, run_set: RunSet, profile: Profile) -> Matrix:
     """The coverage matrix of one run set under one profile (cells of this run set only).
 
+    Only runs the owner requested become cells: an examiner's re-run is listed
+    with the run set but never replaces a cell or its baseline.
+
     Raises coverage_core.coverage.MixedSourcesError if the profile's runs come
     from more than one source container, which run set creation prevents.
     """
@@ -757,7 +909,7 @@ def run_set_matrix(session: Session, run_set: RunSet, profile: Profile) -> Matri
         .join(Verifier, col(Verifier.id) == col(Run.verifier_id))
         .join(Mutation, col(Mutation.id) == col(Run.mutation_id))
         .join(source, col(source.id) == col(Mutation.source_container_id))
-        .where(Run.run_set_id == run_set.id)
+        .where(Run.run_set_id == run_set.id, col(Run.requested_by_id) == run_set.owner_id)
         .order_by(col(Run.id))
     ).all()
     cells = [run_cell(run, verifier, digest) for run, verifier, digest in rows]

@@ -24,6 +24,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@coverage/api-types':
+        specifier: workspace:*
+        version: link:../../packages/api-types
       '@tanstack/react-query':
         specifier: 5.108.4
         version: 5.108.4(@types/react@19.3.0)(react@19.3.1)

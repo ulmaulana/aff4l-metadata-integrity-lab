@@ -10,14 +10,23 @@ from coverage_core.adapters import ReferenceAdapter
 from coverage_core.mutations import MutationId
 from coverage_core.profile import Profile
 from coverage_core.spec import HashAlgorithm, SignatureForm
-from coverage_db import accounts, admin, maintenance, operations, rate_limit, sharing, uploads
+from coverage_db import (
+    accounts,
+    admin,
+    maintenance,
+    operations,
+    quotas,
+    rate_limit,
+    sharing,
+    uploads,
+)
 from coverage_db.audit import list_events, record_event
 from coverage_db.containers import add_container
 from coverage_db.enums import AuditAction, ContainerOrigin, RunStatus, UploadPurpose
 from coverage_db.models import AuditEvent, Container, RateLimitWindow, Run, User
 from coverage_db.queue import RunDeferrer
 from coverage_db.quotas import QuotaLimits
-from coverage_db.storage import FileKind, LocalObjectStore, new_key, unit_of_work
+from coverage_db.storage import FileKind, LocalObjectStore, StorageError, new_key, unit_of_work
 
 pytestmark = pytest.mark.postgres
 
@@ -120,7 +129,7 @@ def test_account_deletion_removes_rows_and_objects_and_anonymizes_events(
         record_event(db, AuditAction.SIGN_IN, actor_id=alice.id, now=NOW)
         accounts.mark_for_deletion(db, alice.id, NOW)
     store.put(pending.object_key, b"half uploaded", "application/zip")
-    assert maintenance.purge_deleted_accounts(db, store, NOW) == 1
+    assert maintenance.purge_deleted_accounts(db, store, NOW, b"fixture key") == 1
     assert db.get(User, alice.id) is None
     remaining = db.exec(select(Container)).all()
     assert {container.owner_id for container in remaining} == {bob.id}
@@ -129,30 +138,25 @@ def test_account_deletion_removes_rows_and_objects_and_anonymizes_events(
     assert stored == {container.storage_path for container in remaining}
     actors = {event.actor_id for event in db.exec(select(AuditEvent)).all()}
     assert alice.id not in actors
-    assert maintenance.purge_deleted_accounts(db, store, NOW) == 0
+    assert maintenance.purge_deleted_accounts(db, store, NOW, b"fixture key") == 0
 
 
-def test_expired_sessions_states_and_rate_windows_are_removed(
+def test_expired_sessions_and_rate_windows_are_removed(
     db: Session, make_user: Callable[[str], User]
 ) -> None:
     user = make_user("20")
     live = accounts.create_session(db, user.id, NOW)
     old = accounts.create_session(db, user.id, NOW - dt.timedelta(days=15))
-    accounts.create_oauth_state(
-        db,
-        provider=user.provider,
-        code_verifier="v",
-        nonce="n",
-        next_path="/",
-        now=NOW - dt.timedelta(hours=1),
-    )
-    rate_limit.hit(db, "a" * 64, NOW - dt.timedelta(minutes=30), 120)
+    rate_limit.hit(db, "a" * 64, NOW - dt.timedelta(hours=2), 120)
     rate_limit.hit(db, "b" * 64, NOW, 120)
+    # A registration counter of the last hour is kept until that window has ended.
+    rate_limit.hit(db, "c" * 64, NOW - dt.timedelta(minutes=50), 5, dt.timedelta(hours=1))
     db.commit()
-    assert maintenance.expire_sessions(db, NOW) == 3
+    assert maintenance.expire_sessions(db, NOW) == 2
     assert accounts.resolve_session(db, live.token, NOW) is not None
     assert accounts.resolve_session(db, old.token, NOW) is None
-    assert [row.key_hash for row in db.exec(select(RateLimitWindow)).all()] == ["b" * 64]
+    kept = sorted(row.key_hash for row in db.exec(select(RateLimitWindow)).all())
+    assert kept == ["b" * 64, "c" * 64]
 
 
 def test_abandoned_uploads_expire_with_their_objects(
@@ -173,6 +177,69 @@ def test_abandoned_uploads_expire_with_their_objects(
     later = NOW + uploads.UPLOAD_URL_LIFETIME
     assert maintenance.expire_pending_uploads(db, store, later) == 1
     assert not store.exists(pending.object_key)
+
+
+def test_completed_uploads_keep_their_row_and_reservation_until_the_url_expires(
+    db: Session, store: LocalObjectStore, make_user: Callable[[str], User], cms_bytes: bytes
+) -> None:
+    owner = make_user("22")
+    pending = uploads.create_pending_upload(
+        db,
+        owner_id=owner.id,
+        purpose=UploadPurpose.CONTAINER,
+        max_bytes=10**7,
+        content_type="application/zip",
+        now=NOW,
+    )
+    db.commit()
+    store.put(pending.object_key, cms_bytes, "application/zip")
+    with unit_of_work(db, store) as files:
+        container = operations.complete_upload(db, files, upload=pending, now=NOW, quota=None)
+    assert container.storage_path != pending.object_key  # recorded from a fresh copy
+    assert not store.exists(pending.object_key)
+    assert store.exists(container.storage_path)
+    assert quotas.reserved_bytes(db, owner.id) == 10**7  # the URL could still store that much
+    store.put(pending.object_key, b"sent again through the still valid URL", "application/zip")
+    old = dt.datetime.now(dt.UTC).timestamp() - 7200
+    os.utime(store.path(pending.object_key), (old, old))
+    assert maintenance.sweep_orphan_objects(db, store, dt.datetime.now(dt.UTC)) == 0  # not orphan
+    assert store.get(container.storage_path, max_bytes=10**7) == cms_bytes  # never replaced
+    later = NOW + uploads.UPLOAD_URL_LIFETIME
+    assert maintenance.expire_pending_uploads(db, store, later) == 1
+    assert not store.exists(pending.object_key)
+    assert store.exists(container.storage_path)
+    assert quotas.reserved_bytes(db, owner.id) == 0
+
+
+def test_maintenance_continues_past_storage_failures(
+    db: Session,
+    store: LocalObjectStore,
+    make_user: Callable[[str], User],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = make_user("23")
+    pending = uploads.create_pending_upload(
+        db,
+        owner_id=owner.id,
+        purpose=UploadPurpose.CONTAINER,
+        max_bytes=100,
+        content_type="application/zip",
+        now=NOW - dt.timedelta(hours=3),
+    )
+    accounts.mark_for_deletion(db, make_user("24").id, NOW)
+    db.commit()
+
+    def unavailable(*args: object, **kwargs: object) -> None:
+        raise StorageError("Supabase Storage answered 503")
+
+    monkeypatch.setattr(store, "list_objects", unavailable)
+    monkeypatch.setattr(store, "list_ledger", unavailable)
+    monkeypatch.setattr(store, "delete", unavailable)
+    report = maintenance.run_maintenance(db, store, NOW, b"fixture key")
+    assert report.orphan_objects == 0  # the sweep could not list objects
+    assert report.deleted_accounts == 1  # the ledger could not be read; marked ones still go
+    assert report.expired_uploads == 1  # the row goes; its object is left for a later sweep
+    assert db.get(type(pending), pending.id) is None
 
 
 def test_orphan_objects_are_swept_after_the_grace_period(
@@ -215,6 +282,15 @@ def test_rate_limit_counts_per_address_and_minute(db: Session) -> None:
     assert rate_limit.hit(
         db, rate_limit.address_hash("198.51.100.1", b"fixture key"), NOW, 3
     ).allowed
+
+
+def test_ipv6_clients_are_counted_by_their_64_prefix() -> None:
+    assert rate_limit.bucket_for("2001:db8:1:2:aaaa::1") == "2001:db8:1:2::/64"
+    assert rate_limit.bucket_for("2001:db8:1:2:ffff::9") == "2001:db8:1:2::/64"
+    assert rate_limit.bucket_for("2001:db8:1:3::1") == "2001:db8:1:3::/64"
+    assert rate_limit.bucket_for("::ffff:203.0.113.7") == "203.0.113.7"
+    assert rate_limit.bucket_for("203.0.113.7") == "203.0.113.7"
+    assert rate_limit.bucket_for("unknown") == "unknown"
 
 
 def test_share_links_resolve_until_revoked_or_the_owner_is_suspended(

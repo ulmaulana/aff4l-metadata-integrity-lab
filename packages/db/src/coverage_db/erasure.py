@@ -5,29 +5,45 @@ when it is restored, and the purge cannot see a deletion it has no row for.
 So every deletion request is also written outside the database, as one object
 in the store under the reserved prefix:
 
-    erasure-ledger/<sha256 of "provider:subject">.json   {"requested_at": "<ISO 8601>"}
+    erasure-ledger/<HMAC-SHA256 of "user:<id>:<created_at>">.json   {"requested_at": "<ISO 8601>"}
 
-The object holds the request time only: no email, no display name, no id of
-this database. `apply_ledger` (part of `purge_deleted_accounts`) marks for
-deletion every account whose hashed `provider:subject` is in the ledger and
-that already existed when the deletion was requested; an account created
-afterwards (the person signed up again) is left alone. Entries older than
-8 days are removed, one day longer than backups are kept (7 days).
+The identity is the account's id and creation time (ISO 8601, UTC, with
+microseconds): both are fixed for the life of an account and come back
+unchanged with a restored row, while a later account never has both, even
+when it reuses a freed username or id. The object holds the request time
+only: no username, no display name. The name is a keyed hash
+(`ledger_hmac_key`, derived from COVERAGE_INTERNAL_SECRET), so someone who can
+list the bucket cannot test guessed accounts against it. Rotating the secret
+orphans the entries written under the old one: rotate it only while the
+ledger is empty (no deletion in the last 8 days), or re-key the entries in the
+same step. Without the secret (local development and the presentation) a
+fixed local key is used. `apply_ledger` (part of `purge_deleted_accounts`)
+marks for deletion every account whose hashed identity is in the ledger.
+Entries older than 8 days are removed, one day longer than backups are kept
+(7 days).
 """
 
 import datetime as dt
 import hashlib
+import hmac
 import json
 from dataclasses import dataclass
 
 from sqlmodel import Session, col, select
 
-from coverage_db.enums import OAuthProvider
 from coverage_db.models import User
 from coverage_db.storage import ObjectStore, StorageError, ledger_hash, ledger_key
 
 LEDGER_RETENTION = dt.timedelta(days=8)
 ENTRY_LIMIT = 4096
+LOCAL_LEDGER_KEY = b"coverage erasure ledger: local key without COVERAGE_INTERNAL_SECRET"
+
+
+def ledger_hmac_key(internal_secret: str | None) -> bytes:
+    """The ledger's HMAC key: derived from COVERAGE_INTERNAL_SECRET, else the local key."""
+    if not internal_secret:
+        return LOCAL_LEDGER_KEY
+    return hashlib.sha256(b"coverage erasure ledger\0" + internal_secret.encode("utf-8")).digest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,16 +52,27 @@ class LedgerEntry:
     requested_at: dt.datetime
 
 
-def subject_hash(provider: OAuthProvider, subject: str) -> str:
-    """SHA-256 hex of `provider:subject`, the only identifier the ledger keeps."""
-    return hashlib.sha256(f"{provider.value}:{subject}".encode()).hexdigest()
+def account_identity(user_id: int, created_at: dt.datetime) -> str:
+    """`user:<id>:<created_at>`: the immutable identity of one account."""
+    created = created_at.astimezone(dt.UTC).isoformat(timespec="microseconds")
+    return f"user:{user_id}:{created}"
+
+
+def account_hash(user_id: int, created_at: dt.datetime, key: bytes) -> str:
+    """HMAC-SHA256 hex of the account identity, the only identifier the ledger keeps."""
+    message = account_identity(user_id, created_at).encode("utf-8")
+    return hmac.new(key, message, hashlib.sha256).hexdigest()
 
 
 def record_erasure(
-    store: ObjectStore, provider: OAuthProvider, subject: str, now: dt.datetime
+    store: ObjectStore,
+    hmac_key: bytes,
+    user_id: int,
+    created_at: dt.datetime,
+    now: dt.datetime,
 ) -> str:
     """Write the ledger entry of one deletion request; returns its key."""
-    key = ledger_key(subject_hash(provider, subject))
+    key = ledger_key(account_hash(user_id, created_at, hmac_key))
     body = json.dumps({"requested_at": now.astimezone(dt.UTC).isoformat()}).encode()
     store.delete([key])  # a repeated request replaces the earlier entry
     store.put(key, body, "application/json")
@@ -70,19 +97,18 @@ def ledger_entries(store: ObjectStore) -> list[LedgerEntry]:
     return entries
 
 
-def apply_ledger(session: Session, store: ObjectStore, now: dt.datetime) -> list[int]:
+def apply_ledger(
+    session: Session, store: ObjectStore, now: dt.datetime, hmac_key: bytes
+) -> list[int]:
     """Mark for deletion every existing account the ledger lists; the caller purges them."""
     entries = {entry.entry_hash: entry for entry in ledger_entries(store)}
     if not entries:
         return []
     marked: list[int] = []
     for user in session.exec(
-        select(User).where(
-            col(User.deleted_at).is_(None), col(User.provider) != OAuthProvider.SYSTEM
-        )
+        select(User).where(col(User.deleted_at).is_(None), col(User.is_system).is_(False))
     ).all():
-        entry = entries.get(subject_hash(user.provider, user.subject))
-        if entry is None or user.created_at > entry.requested_at:
+        if account_hash(user.id, user.created_at, hmac_key) not in entries:
             continue
         user.deleted_at = now
         session.add(user)
@@ -98,6 +124,11 @@ def prune_ledger(store: ObjectStore, now: dt.datetime) -> int:
         for entry in ledger_entries(store)
         if entry.requested_at < now - LEDGER_RETENTION
     ]
-    if old:
-        store.delete(old)
-    return len(old)
+    removed = 0
+    for key in old:  # one failing object does not keep the others
+        try:
+            store.delete([key])
+        except StorageError:
+            continue
+        removed += 1
+    return removed

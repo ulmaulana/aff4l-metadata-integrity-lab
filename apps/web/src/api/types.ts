@@ -1,65 +1,59 @@
 /**
- * API shapes used by the web app. These mirror the response models in
- * apps/api/src/coverage_api/schemas.py under the same names, until
- * @coverage/api-types is generated from the API's OpenAPI schema; then each
- * becomes an alias of the generated type.
+ * Short names for the API schemas the web app uses. Every type here is an alias
+ * of @coverage/api-types, which is generated from apps/api/openapi.json; never
+ * describe an API shape by hand.
  */
+import type { components } from "@coverage/api-types";
 
-export type MutationId =
-  "M1" | "M2" | "M3" | "M4" | "M5" | "M6" | "M7" | "M8" | "M9" | "M10" | "M11" | "M12";
+type Schemas = components["schemas"];
 
-export type Result = "detected" | "missed" | "error" | "not_supported";
+export type MutationId = Schemas["MutationId"];
+export type Result = Schemas["Result"];
+export type Verdict = Schemas["Verdict"];
+export type RunStatus = Schemas["RunStatus"];
+export type HashAlgorithmValue = Schemas["HashAlgorithm"];
+export type SignatureForm = Schemas["SignatureForm"];
+export type SignatureChoice = Schemas["SignatureChoice"];
+export type KeyType = Schemas["KeyType"];
+export type ErrorDetail = Schemas["ErrorDetail"];
 
-export type Verdict = "valid" | "invalid" | "error";
+// Containers, builder, uploads and downloads (PRD F2, F3, F10)
+export type ContainerOrigin = Schemas["ContainerOrigin"];
+export type ContainerOut = Schemas["ContainerOut"];
+export type ContainerPage = Schemas["ContainerPage"];
+export type BuildContainerForm = Schemas["Body_buildContainer"];
+export type SampleFileOut = Schemas["SampleFileOut"];
+export type SamplesOut = Schemas["SamplesOut"];
+export type UploadStart = Schemas["UploadStart"];
+export type EvidenceUploadStart = Schemas["EvidenceUploadStart"];
+export type UploadTicketOut = Schemas["UploadTicketOut"];
+export type DownloadOut = Schemas["DownloadOut"];
 
-export interface MatrixColumnOut {
-  key: string;
-  display_name: string;
-}
+// Inspector (PRD F3, F4)
+export type InspectorOut = Schemas["InspectorOut"];
+export type InspectionOut = Schemas["InspectionOut"];
+export type MemberOut = Schemas["MemberOut"];
+export type MemberRole = Schemas["MemberRole"];
+export type VerificationOut = Schemas["VerificationOut"];
+export type CheckOut = Schemas["CheckOut"];
+export type CheckKind = Schemas["CheckKind"];
+export type Outcome = Schemas["Outcome"];
+export type TurtleSourceOut = Schemas["TurtleSourceOut"];
 
-export interface MatrixCellOut {
-  mutation: MutationId;
-  verifier: string;
-  run_id: number | null;
-  result: Result | null;
-  baseline_verdict: Verdict | null;
-  manual: boolean;
-  capability_confirmed: boolean;
-  finished_at: string | null;
-}
+// Mutations as the diff page reads them (PRD F9)
+export type MutationOut = Schemas["MutationOut"];
+export type MutationPage = Schemas["MutationPage"];
+export type MemberComparisonOut = Schemas["MemberComparisonOut"];
+export type MemberChangeOut = Schemas["MemberChangeOut"];
+export type DiffOut = Schemas["DiffOut"];
+export type DiffLineOut = Schemas["DiffLineOut"];
+export type HashImpactOut = Schemas["HashImpactOut"];
+export type HashImpactsOut = Schemas["HashImpactsOut"];
 
-export interface ColumnSummaryOut {
-  verifier: string;
-  baseline_verdict: Verdict | null;
-  counts: boolean;
-  detected: number;
-  missed: number;
-  errors: number;
-  not_supported: number;
-  supported: number;
-}
-
-export interface RowSummaryOut {
-  mutation: MutationId;
-  detected: number;
-  supported: number;
-}
-
-export interface MatrixOut {
-  run_set_id: number;
-  profile: { hash_algorithm: "sha256" | "sha512"; signature_form: "cms" | "raw" };
-  source_digest: string | null;
-  rows: MutationId[];
-  columns: MatrixColumnOut[];
-  cells: MatrixCellOut[];
-  column_summaries: ColumnSummaryOut[];
-  row_summaries: RowSummaryOut[];
-  detected_total: number;
-  supported_total: number;
-}
-
-export interface PlanVerifierOut {
-  key: string;
-  version: string;
-  mode: "automated" | "manual";
-}
+// Coverage matrix (PRD F8)
+export type MatrixColumnOut = Schemas["MatrixColumnOut"];
+export type MatrixCellOut = Schemas["MatrixCellOut"];
+export type ColumnSummaryOut = Schemas["ColumnSummaryOut"];
+export type RowSummaryOut = Schemas["RowSummaryOut"];
+export type MatrixOut = Schemas["MatrixOut"];
+export type PlanVerifierOut = Schemas["PlanVerifierOut"];

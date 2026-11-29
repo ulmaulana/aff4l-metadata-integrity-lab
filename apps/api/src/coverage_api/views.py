@@ -1,18 +1,21 @@
 """Mapping database rows and coverage_core results to response models."""
 
+from collections.abc import Mapping
 from typing import Any
 
 from sqlmodel import Session, col
 
 from coverage_api import schemas
+from coverage_api.processing import BatchReport
 from coverage_core.coverage import Matrix
 from coverage_core.diff import DiffLine, HashImpact, MemberChange
 from coverage_core.digests import bits
-from coverage_core.inspector import Inspection
+from coverage_core.inspector import Inspection, MemberRole
 from coverage_core.mutations import CATALOG
 from coverage_core.verifier import VerificationReport
 from coverage_db.admin import QueueStatus
 from coverage_db.containers import get_attachment
+from coverage_db.enums import RunStatus
 from coverage_db.models import (
     AuditEvent,
     Container,
@@ -27,14 +30,12 @@ from coverage_db.quotas import QuotaLimits, Usage
 from coverage_db.runs import RunRow, status_counts, verifiers_by_id
 
 
-def user_out(user: User, *, is_admin: bool) -> schemas.UserOut:
+def user_out(user: User) -> schemas.UserOut:
     return schemas.UserOut(
         id=user.id,
-        provider=user.provider,
+        username=user.username,
         display_name=user.display_name,
-        email=user.email,
-        role=user.role,
-        is_admin=is_admin,
+        is_admin=user.is_admin,
         suspended=user.suspended_at is not None,
         created_at=user.created_at,
     )
@@ -43,6 +44,7 @@ def user_out(user: User, *, is_admin: bool) -> schemas.UserOut:
 def usage_out(usage: Usage, limits: QuotaLimits) -> schemas.UsageOut:
     return schemas.UsageOut(
         storage_bytes=usage.storage_bytes,
+        storage_reserved_bytes=usage.reserved_bytes,
         storage_bytes_limit=limits.storage_bytes,
         runs_today=usage.runs_today,
         runs_per_day_limit=limits.runs_per_day,
@@ -120,8 +122,20 @@ def mutation_out(mutation: Mutation) -> schemas.MutationOut:
     )
 
 
-def member_change_out(change: MemberChange) -> schemas.MemberChangeOut:
-    return schemas.MemberChangeOut.model_validate(change.to_dict())
+def member_change_out(
+    change: MemberChange, source: Inspection, mutated: Inspection
+) -> schemas.MemberChangeOut:
+    """A compared member with its role from the mutated container (else the source)."""
+    described = {member.name: member for member in source.members}
+    described.update({member.name: member for member in mutated.members})
+    info = described.get(change.name)
+    return schemas.MemberChangeOut.model_validate(
+        {
+            **change.to_dict(),
+            "role": info.role if info else MemberRole.OTHER,
+            "turtle": info.turtle if info else False,
+        }
+    )
 
 
 def diff_line_out(line: DiffLine) -> schemas.DiffLineOut:
@@ -174,6 +188,7 @@ def run_out(run: Run, verifier: Verifier) -> schemas.RunOut:
         status=run.status,
         manual=run.manual,
         imported=run.imported,
+        sandboxed=bool(manifest["sandboxed"]) if "sandboxed" in manifest else None,
         result=run.result,
         baseline_verdict=run.baseline_verdict,
         capability_confirmed=bool(manifest.get("capability_confirmed", verifier.confirmed)),
@@ -235,12 +250,14 @@ def run_set_out(session: Session, run_set: RunSet) -> schemas.RunSetOut:
 
 
 def matrix_out(
-    run_set: RunSet, matrix: Matrix, verifiers: dict[str, tuple[str, str]]
+    run_set: RunSet,
+    matrix: Matrix,
+    verifiers: dict[str, tuple[str, str]],
+    statuses: Mapping[int, RunStatus],
 ) -> schemas.MatrixOut:
-    """`verifiers` maps each verifier key to its display name and version."""
-    planned = {
-        str(item["key"]): str(item["version"]) for item in run_set.plan.get("verifiers", [])
-    }
+    """`verifiers` maps each verifier key to its display name and version, `statuses`
+    each cell's run id to the run's status."""
+    planned = {str(item["key"]): str(item["version"]) for item in run_set.plan.get("verifiers", [])}
     return schemas.MatrixOut(
         run_set_id=run_set.id,
         profile=schemas.ProfileOut(
@@ -261,6 +278,7 @@ def matrix_out(
             schemas.MatrixCellOut(
                 mutation=cell.mutation,
                 verifier=cell.verifier,
+                status=statuses.get(int(cell.run_id)) if cell.run_id else None,
                 source_digest=cell.source_digest,
                 imported=cell.imported,
                 run_id=int(cell.run_id) if cell.run_id else None,
@@ -319,13 +337,28 @@ def queue_status_out(status: QueueStatus) -> schemas.QueueStatusOut:
     )
 
 
-def audit_event_out(event: AuditEvent) -> schemas.AuditEventOut:
+def audit_event_out(event: AuditEvent, usernames: Mapping[int, str]) -> schemas.AuditEventOut:
+    """`usernames` maps actor ids to usernames (coverage_db.accounts.usernames_by_id)."""
     return schemas.AuditEventOut(
         id=event.id,
         actor_id=event.actor_id,
+        actor_username=None if event.actor_id is None else usernames.get(event.actor_id),
         action=event.action,
         target_type=event.target_type,
         target_id=event.target_id,
         details=event.details,
         created_at=event.created_at,
+    )
+
+
+def batch_out(report: BatchReport) -> schemas.BatchOut:
+    return schemas.BatchOut(
+        executed=report.executed,
+        deferred_busy=report.deferred_busy,
+        skipped=report.skipped,
+        recovered=report.recovered,
+        failed_after_cut_off=report.failed_after_cut_off,
+        stopped_by_budget=report.stopped_by_budget,
+        duration_ms=report.duration_ms,
+        queued_remaining=report.queued_remaining,
     )

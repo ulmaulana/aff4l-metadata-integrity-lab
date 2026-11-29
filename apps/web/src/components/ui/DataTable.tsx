@@ -47,18 +47,29 @@ interface ExpandableProps<TData> {
   renderExpandedRow: (row: TData) => ReactNode;
   /** Short name of the row for the disclosure button, for example "run 42". */
   getRowLabel: (row: TData) => string;
+  /** The expanded rows, when the page controls them (for example a link to one row). */
+  expandedRowIds?: ReadonlySet<string> | undefined;
+  onExpandedChange?: ((rowIds: ReadonlySet<string>) => void) | undefined;
+  /** A row whose disclosure button takes the focus and scrolls into view when this changes. */
+  focusRowId?: string | undefined;
+}
+
+interface NotExpandable {
+  renderExpandedRow?: undefined;
+  getRowLabel?: undefined;
+  expandedRowIds?: undefined;
+  onExpandedChange?: undefined;
+  focusRowId?: undefined;
 }
 
 export type DataTableProps<TData extends RowData> = DataTableBaseProps<TData> &
-  (ExpandableProps<TData> | { renderExpandedRow?: undefined; getRowLabel?: undefined });
+  (ExpandableProps<TData> | NotExpandable);
 
 /** Engraved separation between rows: dark below a row, light above the next one. */
 const cellBorders = "border-t border-b border-t-hairline-light border-b-hairline-dark";
 
 /** Closing time of an expanded row (DESIGN.md "Motion"); the detail row is removed after it. */
 const COLLAPSE_MS = 160;
-
-type Expansion = "open" | "closing";
 
 /** A dense table with 44px rows on TanStack Table. */
 export function DataTable<TData extends RowData>({
@@ -69,12 +80,20 @@ export function DataTable<TData extends RowData>({
   getRowId,
   renderExpandedRow,
   getRowLabel,
+  expandedRowIds,
+  onExpandedChange,
+  focusRowId,
   className,
 }: DataTableProps<TData>) {
   const captionId = useId();
   const detailIdPrefix = useId();
-  const [expansion, setExpansion] = useState<ReadonlyMap<string, Expansion>>(() => new Map());
+  // Open rows: the page's set when it controls them, this table's own otherwise.
+  const [ownOpen, setOwnOpen] = useState<ReadonlySet<string>>(() => new Set());
+  const open = expandedRowIds ?? ownOpen;
+  // Rows that were just closed keep their detail row for the 160ms collapse.
+  const [closing, setClosing] = useState<ReadonlySet<string>>(() => new Set());
   const collapseTimers = useRef(new Map<string, number>());
+  const disclosures = useRef(new Map<string, HTMLButtonElement>());
   const table = useTable({ features: dataTableFeatures, columns, data, getRowId });
   const expandable = renderExpandedRow !== undefined;
   const columnCount = table.getAllLeafColumns().length + (expandable ? 1 : 0);
@@ -86,6 +105,18 @@ export function DataTable<TData extends RowData>({
     };
   }, []);
 
+  useEffect(() => {
+    if (focusRowId === undefined) return;
+    const button = disclosures.current.get(focusRowId);
+    button?.scrollIntoView({ block: "start" });
+    button?.focus({ preventScroll: true });
+  }, [focusRowId]);
+
+  const setOpen = (next: ReadonlySet<string>) => {
+    if (onExpandedChange !== undefined) onExpandedChange(next);
+    if (expandedRowIds === undefined) setOwnOpen(next);
+  };
+
   // A detail row exists only while its row is open or closing, so assistive
   // technology never meets empty rows. Closing keeps it for the 160ms collapse.
   const toggle = (rowId: string) => {
@@ -94,18 +125,26 @@ export function DataTable<TData extends RowData>({
       window.clearTimeout(pending);
       collapseTimers.current.delete(rowId);
     }
-    if (expansion.get(rowId) !== "open") {
-      setExpansion((current) => new Map(current).set(rowId, "open"));
+    const next = new Set(open);
+    if (!open.has(rowId)) {
+      next.add(rowId);
+      setClosing((current) => {
+        const rest = new Set(current);
+        rest.delete(rowId);
+        return rest;
+      });
+      setOpen(next);
       return;
     }
-    setExpansion((current) => new Map(current).set(rowId, "closing"));
+    next.delete(rowId);
+    setOpen(next);
+    setClosing((current) => new Set(current).add(rowId));
     const timer = window.setTimeout(() => {
       collapseTimers.current.delete(rowId);
-      setExpansion((current) => {
-        if (current.get(rowId) !== "closing") return current;
-        const next = new Map(current);
-        next.delete(rowId);
-        return next;
+      setClosing((current) => {
+        const rest = new Set(current);
+        rest.delete(rowId);
+        return rest;
       });
     }, COLLAPSE_MS);
     collapseTimers.current.set(rowId, timer);
@@ -150,8 +189,8 @@ export function DataTable<TData extends RowData>({
         </thead>
         <tbody>
           {table.getRowModel().rows.map((row) => {
-            const state = expansion.get(row.id);
-            const isOpen = state === "open";
+            const isOpen = open.has(row.id);
+            const state = isOpen ? "open" : closing.has(row.id) ? "closing" : undefined;
             const detailId = `${detailIdPrefix}-${row.id}`;
             return (
               <Fragment key={row.id}>
@@ -163,6 +202,13 @@ export function DataTable<TData extends RowData>({
                         label={`Details for ${getRowLabel(row.original)}`}
                         aria-expanded={isOpen}
                         aria-controls={state === undefined ? undefined : detailId}
+                        ref={(element) => {
+                          if (element === null) return undefined;
+                          disclosures.current.set(row.id, element);
+                          return () => {
+                            disclosures.current.delete(row.id);
+                          };
+                        }}
                         onClick={() => {
                           toggle(row.id);
                         }}

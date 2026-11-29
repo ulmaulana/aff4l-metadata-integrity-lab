@@ -50,6 +50,8 @@ describe("DESIGN.md rules in the web sources", () => {
 
   it("uses the signal color only where it means Missed, Mismatch or Invalid", () => {
     expect(filesMatching(/\b(?:bg|fill|stroke|border|outline)-tertiary\b/, components)).toEqual([
+      "../../src/components/containers/CheckList.tsx",
+      "../../src/components/containers/HashImpactList.tsx",
       "../../src/components/ui/DiffView.tsx",
       "../../src/components/ui/DigestGrid.tsx",
       "../../src/components/ui/StatusMark.tsx",

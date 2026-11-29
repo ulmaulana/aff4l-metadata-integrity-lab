@@ -32,8 +32,6 @@ from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL, make_url
 
-from coverage_db.enums import OAuthProvider
-
 LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 DEFAULT_SCHEMA = "coverage"
 _SCHEMA_NAME = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
@@ -90,26 +88,6 @@ def check_schema_name(value: str) -> str:
     if not _SCHEMA_NAME.fullmatch(value) or value == "public" or value.startswith("pg_"):
         raise ValueError("database schema must be a lowercase identifier other than public")
     return value
-
-
-def parse_admin_subjects(value: str) -> frozenset[tuple[OAuthProvider, str]]:
-    """Parse `github:123,google:456` into (provider, subject) pairs."""
-    pairs: set[tuple[OAuthProvider, str]] = set()
-    for raw in value.split(","):
-        entry = raw.strip()
-        if not entry:
-            continue
-        provider, separator, subject = entry.partition(":")
-        if not separator or not subject:
-            raise ValueError(f"admin subject {entry!r} is not provider:subject")
-        try:
-            parsed = OAuthProvider(provider)
-        except ValueError:
-            raise ValueError(f"admin subject {entry!r} names an unknown provider") from None
-        if parsed is OAuthProvider.SYSTEM:
-            raise ValueError("the system provider cannot hold the admin role")
-        pairs.add((parsed, subject))
-    return frozenset(pairs)
 
 
 class DatabaseSettings(BaseSettings):
@@ -170,14 +148,6 @@ class ApiSettings(DatabaseSettings):
     process_budget_seconds: float = 25.0
     """Time budget of one queue-processing batch, well inside the function's limit."""
 
-    github_client_id: str | None = None
-    github_client_secret: SecretStr | None = None
-    google_client_id: str | None = None
-    google_client_secret: SecretStr | None = None
-
-    admin_subjects: str = ""
-    """Comma-separated provider:subject pairs that hold the admin role."""
-
     log_level: str = "INFO"
 
     @field_validator("log_level")
@@ -187,12 +157,6 @@ class ApiSettings(DatabaseSettings):
         if upper not in LOG_LEVELS:
             raise ValueError(f"log level must be one of {sorted(LOG_LEVELS)}")
         return upper
-
-    @field_validator("admin_subjects")
-    @classmethod
-    def _check_admin_subjects(cls, value: str) -> str:
-        parse_admin_subjects(value)
-        return value
 
     @field_validator("public_url")
     @classmethod
@@ -229,8 +193,8 @@ class ApiSettings(DatabaseSettings):
     @field_validator("process_budget_seconds")
     @classmethod
     def _check_budget(cls, value: float) -> float:
-        if not 1 <= value <= 280:
-            raise ValueError("process budget must be between 1 and 280 seconds")
+        if not 1 <= value <= 200:
+            raise ValueError("process budget must be between 1 and 200 seconds")
         return value
 
     @model_validator(mode="after")
@@ -245,10 +209,6 @@ class ApiSettings(DatabaseSettings):
                 "supabase storage backend"
             )
         return self
-
-    @property
-    def admin_subject_set(self) -> frozenset[tuple[OAuthProvider, str]]:
-        return parse_admin_subjects(self.admin_subjects)
 
 
 # Values come from the environment, which mypy cannot see; hence the ignores.

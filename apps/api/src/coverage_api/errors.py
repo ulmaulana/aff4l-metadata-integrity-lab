@@ -21,6 +21,7 @@ from coverage_core.errors import (
     SigningError,
     TurtleSyntaxError,
 )
+from coverage_db.credentials import CredentialError, CredentialProblem
 from coverage_db.operations import OperationError, RunStateError
 from coverage_db.quotas import QuotaExceeded, QuotaKind
 from coverage_db.storage import StorageError
@@ -87,6 +88,22 @@ _HTTP_CODES = {
 }
 
 
+CREDENTIAL_MESSAGES: dict[CredentialProblem, str] = {
+    CredentialProblem.USERNAME_INVALID: (
+        "Username refused: use 3 to 32 characters from a-z, 0-9, _ and -, starting with a "
+        "letter or digit."
+    ),
+    CredentialProblem.USERNAME_RESERVED: "Username refused: this name is reserved. Choose another.",
+    CredentialProblem.PASSWORD_TOO_SHORT: "Password refused: use at least 10 characters.",
+    CredentialProblem.PASSWORD_TOO_LONG: "Password refused: use at most 128 characters.",
+    CredentialProblem.PASSWORD_MATCHES_USERNAME: "Password refused: it must not be the username.",
+    CredentialProblem.DISPLAY_NAME_INVALID: (
+        "Display name refused: use at most 64 characters, without control or formatting characters."
+    ),
+}
+"""Messages of the 422 credential codes; they never repeat the value that was refused."""
+
+
 def _quota_message(error: QuotaExceeded) -> str:
     if error.kind is QuotaKind.STORAGE:
         remaining = max(0, error.limit - error.used)
@@ -125,6 +142,10 @@ def install_handlers(app: FastAPI) -> None:
         return error_response(
             422, "invalid_request", "Request check failed: a field is missing or invalid.", details
         )
+
+    @app.exception_handler(CredentialError)
+    async def _credential_error(request: Request, error: CredentialError) -> JSONResponse:
+        return error_response(422, error.problem.value, CREDENTIAL_MESSAGES[error.problem])
 
     @app.exception_handler(ContainerRejected)
     async def _rejected(request: Request, error: ContainerRejected) -> JSONResponse:

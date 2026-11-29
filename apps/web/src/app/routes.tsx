@@ -1,6 +1,9 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import { useState } from "react";
 import { Outlet, type RouteObject } from "react-router";
-import { AppShell, type Viewer } from "../components/app-shell/AppShell";
-import { AccountPage, AdminPage, SignInPage } from "../pages/AccountPages";
+import { useViewer } from "../api/account";
+import { AppShell } from "../components/app-shell/AppShell";
+import { AccountPage, AdminPage, RegisterPage, SignInPage } from "../pages/AccountPages";
 import { ContainerInspectorPage } from "../pages/ContainerInspectorPage";
 import { ContainersPage } from "../pages/ContainersPage";
 import { CoverageIndexPage, CoverageMatrixPage } from "../pages/CoveragePages";
@@ -12,24 +15,27 @@ import { NotFoundPage, RouteErrorPage } from "../pages/NotFoundPage";
 import { RunsPage } from "../pages/RunsPage";
 import { SharePage } from "../pages/SharePage";
 import { HashAlgorithmProvider, useHashAlgorithm } from "./hash-algorithm";
+import { createQueryClient } from "./query-client";
 
-/** Until the session API exists every visitor is treated as signed out. */
-const SIGNED_OUT: Viewer = { status: "signed-out" };
-
+/** The sidebar with the session from GET /api/me (Sign in, or Account and Admin). */
 function Shell() {
-  const { algorithm, setAlgorithm } = useHashAlgorithm();
+  const { algorithm } = useHashAlgorithm();
   return (
-    <AppShell viewer={SIGNED_OUT} hashAlgorithm={algorithm} onHashAlgorithmChange={setAlgorithm}>
+    <AppShell viewer={useViewer()} hashAlgorithm={algorithm}>
       <Outlet />
     </AppShell>
   );
 }
 
+/** One query client for the app's lifetime, inside the routes so every render of them has one. */
 function RootLayout() {
+  const [queryClient] = useState(createQueryClient);
   return (
-    <HashAlgorithmProvider>
-      <Shell />
-    </HashAlgorithmProvider>
+    <QueryClientProvider client={queryClient}>
+      <HashAlgorithmProvider>
+        <Shell />
+      </HashAlgorithmProvider>
+    </QueryClientProvider>
   );
 }
 
@@ -54,6 +60,7 @@ export const routes: RouteObject[] = [
           // The share token travels in the fragment (/share#<token>), never in the path.
           { path: "share", element: <SharePage /> },
           { path: "sign-in", element: <SignInPage /> },
+          { path: "register", element: <RegisterPage /> },
           { path: "*", element: <NotFoundPage /> },
         ],
       },

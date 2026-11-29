@@ -1,45 +1,139 @@
-import { useParams } from "react-router";
+import { Link, useParams } from "react-router";
+import { ApiError } from "../api/client";
+import { useDownloadContainer, useInspection } from "../api/containers";
+import { SignedOutState } from "../components/account/SignedOutState";
+import { CheckList } from "../components/containers/CheckList";
+import { ORIGIN_LABELS } from "../components/containers/labels";
+import { MemberTable } from "../components/containers/MemberTable";
+import { TurtleSources } from "../components/containers/TurtleSources";
 import { EvidenceNotice, Page, PageSection } from "../components/page/Page";
-import { EmptyState } from "../components/ui/states";
+import { Button } from "../components/ui/Button";
+import { DigestGrid } from "../components/ui/DigestGrid";
+import { EmptyState, ErrorState, LoadingState } from "../components/ui/states";
+import { formatBytes } from "../lib/format";
+import { formatTimestamp } from "../lib/time";
 
-/** Inspector of one container (PRD F3). */
+/** A container id from the URL, or null when it is not a positive integer. */
+export function parseContainerId(raw: string | undefined): number | null {
+  if (raw === undefined || !/^[1-9]\d{0,15}$/.test(raw)) return null;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
+function ContainersLink() {
+  return (
+    <Button asChild variant="secondary">
+      <Link to="/containers">Open containers</Link>
+    </Button>
+  );
+}
+
+/** Inspector of one container (PRD F3, F4). The real-evidence notice is always shown. */
 export function ContainerInspectorPage() {
-  const { id = "" } = useParams();
+  const containerId = parseContainerId(useParams().id);
+  const inspection = useInspection(containerId);
+  const download = useDownloadContainer();
+
+  if (containerId === null) {
+    return (
+      <Page eyebrow="Container" title="Container inspector">
+        <EvidenceNotice />
+        <EmptyState
+          title="No container at this address."
+          description="Container addresses end in a number, for example /containers/12."
+          action={<ContainersLink />}
+        />
+      </Page>
+    );
+  }
+
+  if (inspection.isPending) {
+    return (
+      <Page eyebrow="Container" title="Container inspector">
+        <EvidenceNotice />
+        <LoadingState label="Loading the container" />
+      </Page>
+    );
+  }
+
+  if (inspection.isError) {
+    const status = inspection.error instanceof ApiError ? inspection.error.status : null;
+    return (
+      <Page eyebrow="Container" title="Container inspector">
+        <EvidenceNotice />
+        {status === 404 ? (
+          <EmptyState
+            title="No container with this id."
+            description="It may have been deleted, or it belongs to another account."
+            action={<ContainersLink />}
+          />
+        ) : status === 401 ? (
+          <SignedOutState
+            title="Sign in to inspect containers."
+            description="The inspector shows one container's members, recorded and recomputed digests, signature and metadata; containers are private to the account that added them."
+            work="Once signed in as its owner, you read every check here and download the container."
+            next={`/containers/${String(containerId)}`}
+          />
+        ) : (
+          <ErrorState
+            step="Loading the container"
+            detail={inspection.error.message}
+            retryLabel="Load container"
+            onRetry={() => {
+              void inspection.refetch();
+            }}
+          />
+        )}
+      </Page>
+    );
+  }
+
+  const { container, verification, sources } = inspection.data;
+  const { members, digest } = inspection.data.inspection;
+
   return (
     <Page
-      eyebrow="Container"
-      title="Container inspector"
-      description={
-        <>
-          Container id <code className="type-code-sm text-primary">{id}</code>
-        </>
+      eyebrow={`${ORIGIN_LABELS[container.origin]} container`}
+      title={container.display_name}
+      description={`${formatBytes(container.size)} · added ${formatTimestamp(container.created_at)}${
+        container.expires_at === null
+          ? ""
+          : ` · deleted after ${formatTimestamp(container.expires_at)}`
+      }`}
+      actions={
+        <Button
+          variant="primary"
+          disabled={download.isPending}
+          onClick={() => {
+            download.mutate(container.id);
+          }}
+        >
+          Download container
+        </Button>
       }
     >
       <EvidenceNotice />
-      <PageSection title="Members">
-        <EmptyState
-          title="No members to show."
-          description="Each member of the container appears here with its role and size."
+      {download.isError ? (
+        <ErrorState
+          step="Preparing the download"
+          detail={download.error.message}
+          retryLabel="Re-run download"
+          onRetry={() => {
+            download.mutate(container.id);
+          }}
         />
+      ) : null}
+      <PageSection title="Container digest">
+        <DigestGrid digest={digest} algorithm="sha256" label="Container digest" />
       </PageSection>
       <PageSection title="Checks">
-        <EmptyState
-          title="No checks to show."
-          description="Each verification check appears here with its digest and its result: Match or Mismatch, Valid or Invalid."
-        />
+        <CheckList verification={verification} />
       </PageSection>
-      <PageSection title="Container digest">
-        {/* The container digest is always SHA-256 of the container bytes (coverage_core.digests). */}
-        <EmptyState
-          title="No digest to show."
-          description="The SHA-256 digest of the container appears here as a 16 by 16 dot grid, one dot per bit."
-        />
+      <PageSection title="Members">
+        <MemberTable members={members} />
       </PageSection>
       <PageSection title="Turtle source">
-        <EmptyState
-          title="No Turtle source to show."
-          description="The information.turtle source appears here with line numbers."
-        />
+        <TurtleSources sources={sources} />
       </PageSection>
     </Page>
   );

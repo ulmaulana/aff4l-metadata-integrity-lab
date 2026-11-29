@@ -1,7 +1,8 @@
 """Admin (F12): queue health, verifier adapters, accounts with quota use, audit log.
 
-The admin role comes from COVERAGE_ADMIN_SUBJECTS. Accounts listed there cannot
-be suspended or deleted through the API; change the setting instead.
+The admin role is an account's `is_admin` flag, set only with
+`python -m coverage_api.manage set-admin`. Admin accounts cannot be suspended
+or deleted through the API; revoke the role with the command first.
 """
 
 from typing import Annotated
@@ -13,24 +14,29 @@ from coverage_api.errors import COMMON_RESPONSES, ApiError, not_found
 from coverage_api.security import AdminPrincipal, Context, DbSession
 from coverage_api.views import audit_event_out, queue_status_out, usage_out, user_out
 from coverage_core.capability import bundled_tables
-from coverage_db.accounts import get_user, mark_for_deletion, set_suspended
+from coverage_core.errors import OpenSSLUnavailable
+from coverage_core.openssl import openssl_version
+from coverage_db.accounts import get_user, mark_for_deletion, set_suspended, usernames_by_id
 from coverage_db.admin import list_accounts, queue_status
 from coverage_db.audit import list_events, record_event
-from coverage_db.enums import AuditAction, OAuthProvider
+from coverage_db.enums import AuditAction
+from coverage_db.erasure import record_erasure
 from coverage_db.models import User
+from coverage_db.runs import runs_in_service
 
 router = APIRouter(prefix="/api/admin", tags=["admin"], responses=COMMON_RESPONSES)
 
 
-def _managed_user(db: DbSession, context: Context, user_id: int) -> User:
+def _managed_user(db: DbSession, user_id: int) -> User:
     user = get_user(db, user_id)
-    if user is None or user.provider is OAuthProvider.SYSTEM or user.deleted_at is not None:
+    if user is None or user.is_system or user.deleted_at is not None:
         raise not_found("Account")
-    if (user.provider, user.subject) in context.settings.admin_subject_set:
+    if user.is_admin:
         raise ApiError(
             409,
             "admin_account",
-            "Admin accounts are managed through COVERAGE_ADMIN_SUBJECTS, not here.",
+            "Admin accounts are not changed here: revoke the role with "
+            "`manage set-admin --revoke` first.",
         )
     return user
 
@@ -55,6 +61,7 @@ def get_verifier_health(principal: AdminPrincipal, context: Context) -> schemas.
                 display_name=adapter.display_name,
                 version=adapter.version,
                 mode=adapter.mode,
+                runs_in_service=runs_in_service(adapter.key, adapter.mode),
                 healthy=state.ok,
                 detail=state.detail,
                 capability_confirmed=table.confirmed,
@@ -76,7 +83,20 @@ def get_verifier_health(principal: AdminPrincipal, context: Context) -> schemas.
         )
         for key, table in bundled_tables().items()
     ]
-    return schemas.VerifierHealthOut(adapters=health, capability_tables=tables)
+    return schemas.VerifierHealthOut(
+        openssl=openssl_health(), adapters=health, capability_tables=tables
+    )
+
+
+def openssl_health() -> schemas.OpenSSLHealthOut:
+    """Whether `openssl version` runs here (PRD section 12: is it on Vercel?)."""
+    try:
+        version = openssl_version()
+    except OpenSSLUnavailable as error:
+        return schemas.OpenSSLHealthOut(available=False, version=None, detail=str(error))
+    return schemas.OpenSSLHealthOut(
+        available=True, version=version, detail="openssl version succeeded"
+    )
 
 
 @router.get("/users", operation_id="listUsers", response_model=schemas.AdminUserPage)
@@ -88,15 +108,13 @@ def list_users(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> schemas.AdminUserPage:
     page = list_accounts(db, context.now(), limit=limit, offset=offset)
-    admins = context.settings.admin_subject_set
     return schemas.AdminUserPage(
         items=[
             schemas.AdminUserOut(
-                user=user_out(
-                    item.user, is_admin=(item.user.provider, item.user.subject) in admins
-                ),
+                user=user_out(item.user),
                 usage=usage_out(item.usage, context.quotas),
                 deletion_pending=item.user.deleted_at is not None,
+                password_set=item.user.password_hash is not None,
             )
             for item in page.items
         ],
@@ -109,7 +127,7 @@ def list_users(
 def _set_suspension(
     user_id: int, suspended: bool, principal: AdminPrincipal, db: DbSession, context: Context
 ) -> schemas.UserOut:
-    user = _managed_user(db, context, user_id)
+    user = _managed_user(db, user_id)
     now = context.now()
     set_suspended(db, user.id, suspended, now)
     record_event(
@@ -122,7 +140,7 @@ def _set_suspension(
     )
     db.commit()
     db.refresh(user)
-    return user_out(user, is_admin=False)
+    return user_out(user)
 
 
 @router.post("/users/{user_id}/suspend", operation_id="suspendUser", response_model=schemas.UserOut)
@@ -148,10 +166,11 @@ def unsuspend_user(
 def delete_user_data(
     user_id: int, principal: AdminPrincipal, db: DbSession, context: Context
 ) -> schemas.DeletionOut:
-    """Mark an account for deletion; the worker removes its rows and files within 24 hours."""
-    user = _managed_user(db, context, user_id)
+    """Mark an account for deletion; maintenance removes its rows and files within 24 hours."""
+    user = _managed_user(db, user_id)
     now = context.now()
     mark_for_deletion(db, user.id, now)
+    record_erasure(context.store, context.ledger_key, user.id, user.created_at, now)
     record_event(
         db,
         AuditAction.ADMIN_DELETE,
@@ -177,8 +196,9 @@ def list_audit_events(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> schemas.AuditPage:
     page = list_events(db, limit=limit, offset=offset, action=action, actor_id=actor_id)
+    usernames = usernames_by_id(db, [e.actor_id for e in page.items if e.actor_id is not None])
     return schemas.AuditPage(
-        items=[audit_event_out(event) for event in page.items],
+        items=[audit_event_out(event, usernames) for event in page.items],
         total=page.total,
         limit=page.limit,
         offset=page.offset,

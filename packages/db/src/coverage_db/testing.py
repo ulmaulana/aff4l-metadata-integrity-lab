@@ -34,7 +34,6 @@ APPLICATION_TABLES: Final = (
     "mutation",
     "verifier",
     "container",
-    "oauth_state",
     "session",
     '"user"',
 )

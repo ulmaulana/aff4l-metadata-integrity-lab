@@ -1,6 +1,6 @@
 # Prettier formats the pnpm members (apps/web, packages/api-types), the root
-# JavaScript configuration and infra/scripts. Python members, docs and the other
-# infra files have their own tooling.
+# JavaScript configuration, infra/scripts and the `pnpm dev` runner. Python
+# members, docs and the other infra files have their own tooling.
 /.venv
 /apps/api
 /apps/cli
@@ -11,6 +11,9 @@
 /docs
 /infra/*
 !/infra/scripts
+!/infra/dev
+/infra/dev/*
+!/infra/dev/dev.mjs
 /CLAUDE.md
 /pyproject.toml
 /uv.lock
@@ -19,6 +22,7 @@
 pnpm-lock.yaml
 node_modules
 dist
+.e2e
 playwright-report
 test-results
 

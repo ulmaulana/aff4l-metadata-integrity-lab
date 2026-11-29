@@ -5,7 +5,6 @@ import pytest
 from pydantic import ValidationError
 
 from coverage_db.engine import connection_options, libpq_url, sqlalchemy_url
-from coverage_db.enums import OAuthProvider
 from coverage_db.settings import (
     ApiSettings,
     DatabaseSettings,
@@ -13,7 +12,6 @@ from coverage_db.settings import (
     StorageBackend,
     check_schema_name,
     normalize_origin,
-    parse_admin_subjects,
 )
 from coverage_db.tokens import hash_token, new_token, tokens_equal
 
@@ -52,7 +50,9 @@ def test_api_settings_from_the_environment(
     env.setenv("COVERAGE_SUPABASE_SERVICE_KEY", "not-a-real-key")
     env.setenv("COVERAGE_INTERNAL_SECRET", "not-a-real-secret")
     env.setenv("COVERAGE_TRUSTED_IP_HEADER", "X-Real-IP")
+    # Settings of the OAuth sign-in that ADR 0007 removed are ignored if left behind.
     env.setenv("COVERAGE_ADMIN_SUBJECTS", "github:42, google:abc")
+    env.setenv("COVERAGE_GITHUB_CLIENT_SECRET", "not-a-real-oauth-secret")
     settings = ApiSettings()  # type: ignore[call-arg]
     assert settings.public_url == "https://coverage.example.org"
     assert settings.storage_backend is StorageBackend.SUPABASE
@@ -61,10 +61,8 @@ def test_api_settings_from_the_environment(
     assert settings.trusted_ip_header == "x-real-ip"
     assert settings.migration_url.endswith(":5432/db")
     assert settings.database_schema == "coverage"
-    assert settings.admin_subject_set == {
-        (OAuthProvider.GITHUB, "42"),
-        (OAuthProvider.GOOGLE, "abc"),
-    }
+    assert not hasattr(settings, "admin_subjects")
+    assert not hasattr(settings, "github_client_secret")
     assert "not-a-real" not in repr(settings)
 
 
@@ -102,17 +100,6 @@ def test_database_url_must_be_postgresql(clean_environment: pytest.MonkeyPatch) 
         DatabaseSettings()  # type: ignore[call-arg]
 
 
-@pytest.mark.parametrize("value", ["github", "github:", "gitlab:1", "system:demo", ":12"])
-def test_admin_subjects_reject_malformed_entries(value: str) -> None:
-    with pytest.raises(ValueError):
-        parse_admin_subjects(value)
-
-
-def test_admin_subjects_ignore_blank_entries() -> None:
-    assert parse_admin_subjects(" , github:7 ,") == {(OAuthProvider.GITHUB, "7")}
-    assert parse_admin_subjects("") == frozenset()
-
-
 @pytest.mark.parametrize(
     "value",
     ["coverage.example.org", "ftp://example.org", "https://example.org/app", "https://e.org/?x=1"],
@@ -144,6 +131,7 @@ def test_connections_carry_the_schema_and_prepare_nothing() -> None:
     assert connection_options("coverage") == {
         "options": "-c search_path=coverage",
         "prepare_threshold": None,
+        "connect_timeout": 10,
     }
     with pytest.raises(ValueError):
         connection_options("public")
@@ -157,3 +145,21 @@ def test_tokens_have_full_entropy_and_are_stored_hashed() -> None:
     assert len(hash_token(first)) == 64
     assert tokens_equal(first, first)
     assert not tokens_equal(first, second)
+
+
+@pytest.mark.parametrize(
+    ("value", "valid"), [("1", True), ("200", True), ("0.5", False), ("201", False)]
+)
+def test_the_processing_budget_stays_between_1_and_200_seconds(
+    clean_environment: pytest.MonkeyPatch, tmp_path: Path, value: str, valid: bool
+) -> None:
+    env = clean_environment
+    env.setenv("COVERAGE_DATABASE_URL", "postgresql+psycopg://lab@127.0.0.1:5432/db")
+    env.setenv("COVERAGE_PUBLIC_URL", "https://lab.example.org")
+    env.setenv("COVERAGE_STORAGE_DIR", str(tmp_path))
+    env.setenv("COVERAGE_PROCESS_BUDGET_SECONDS", value)
+    if valid:
+        assert ApiSettings().process_budget_seconds == float(value)  # type: ignore[call-arg]
+    else:
+        with pytest.raises(ValidationError):
+            ApiSettings()  # type: ignore[call-arg]

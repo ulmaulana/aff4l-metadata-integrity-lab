@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from sqlalchemy import func, text
 from sqlmodel import Session, col, select
 
-from coverage_db.enums import OAuthProvider, RunStatus
+from coverage_db.enums import RunStatus
 from coverage_db.models import Run, User
 from coverage_db.paging import Page, clamp
 from coverage_db.quotas import Usage, usage_for_users
@@ -127,7 +127,7 @@ def list_accounts(
 ) -> Page[AccountUsage]:
     """Accounts (not the system account) with their quota use, newest first."""
     limit, offset = clamp(limit, offset)
-    condition = col(User.provider) != OAuthProvider.SYSTEM
+    condition = col(User.is_system).is_(False)
     total = session.exec(select(func.count()).select_from(User).where(condition)).one()
     users = session.exec(
         select(User)

@@ -1,17 +1,20 @@
-import { useEffect, useId, useRef, useState, type SubmitEvent } from "react";
-import { Link } from "react-router";
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState, type SubmitEvent } from "react";
+import { queryKeys } from "../../api/query-keys";
+import type { ContainerOut } from "../../api/types";
 import {
   CONTAINER_UPLOAD_LIMIT,
   UploadFailure,
   uploadContainer,
-  type UploadProgress,
+  type UploadProgress as Progress,
   type UploadStep,
-  type UploadedContainer,
 } from "../../api/uploads";
-import { formatDigest, formatPercent, formatSize } from "../../lib/format";
+import { formatSize } from "../../lib/format";
 import { Button } from "../ui/Button";
 import { InputField } from "../ui/InputField";
 import { ErrorState } from "../ui/states";
+import { UploadProgress } from "../ui/UploadProgress";
+import { AddedContainer } from "./AddedContainer";
 
 const STEP_LABELS: Readonly<Record<UploadStep, string>> = {
   prepare: "Preparing the upload",
@@ -21,8 +24,8 @@ const STEP_LABELS: Readonly<Record<UploadStep, string>> = {
 
 type UploadState =
   | { phase: "idle" }
-  | { phase: "working"; step: UploadStep; progress: UploadProgress | null }
-  | { phase: "done"; container: UploadedContainer }
+  | { phase: "working"; step: UploadStep; progress: Progress | null }
+  | { phase: "done"; container: ContainerOut }
   | { phase: "failed"; step: UploadStep; message: string };
 
 export interface ContainerUploadFormProps {
@@ -36,7 +39,7 @@ export interface ContainerUploadFormProps {
  * recorded or why it rejected the container.
  */
 export function ContainerUploadForm({ upload = uploadContainer }: ContainerUploadFormProps) {
-  const headingId = useId();
+  const client = useQueryClient();
   const [file, setFile] = useState<File | null>(null);
   const [fileError, setFileError] = useState<string | undefined>(undefined);
   const [state, setState] = useState<UploadState>({ phase: "idle" });
@@ -65,6 +68,7 @@ export function ContainerUploadForm({ upload = uploadContainer }: ContainerUploa
         },
       });
       setState({ phase: "done", container });
+      void client.invalidateQueries({ queryKey: queryKeys.containers.all });
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return;
       setState(
@@ -88,10 +92,7 @@ export function ContainerUploadForm({ upload = uploadContainer }: ContainerUploa
   const working = state.phase === "working";
 
   return (
-    <section aria-labelledby={headingId} className="flex flex-col gap-md">
-      <h2 id={headingId} className="type-headline-md text-primary">
-        Add container
-      </h2>
+    <div className="flex flex-col gap-md">
       <form noValidate onSubmit={onSubmit} className="flex flex-col items-start gap-md">
         <InputField
           label="Container file"
@@ -122,38 +123,11 @@ export function ContainerUploadForm({ upload = uploadContainer }: ContainerUploa
           <>
             <p className="type-body-md text-primary">{STEP_LABELS[state.step]}</p>
             {state.step === "send" && state.progress !== null ? (
-              <>
-                <progress
-                  aria-label="Upload progress"
-                  value={state.progress.sent}
-                  max={state.progress.total}
-                  className={[
-                    "h-2 w-full max-w-96 appearance-none rounded-none bg-on-primary",
-                    "[&::-webkit-progress-bar]:bg-on-primary [&::-webkit-progress-value]:bg-primary",
-                    "[&::-moz-progress-bar]:bg-primary",
-                  ].join(" ")}
-                />
-                <p className="type-label-sm text-secondary tabular-nums">
-                  {formatSize(state.progress.sent)} of {formatSize(state.progress.total)} sent (
-                  {formatPercent(state.progress.sent, state.progress.total)})
-                </p>
-              </>
+              <UploadProgress progress={state.progress} />
             ) : null}
           </>
         ) : null}
-        {state.phase === "done" ? (
-          <p className="type-body-md text-primary">
-            Added{" "}
-            <Link
-              to={`/containers/${String(state.container.id)}`}
-              className="underline underline-offset-2"
-            >
-              {state.container.displayName}
-            </Link>{" "}
-            ({formatSize(state.container.size)}), digest{" "}
-            <code className="type-code-sm break-words">{formatDigest(state.container.digest)}</code>
-          </p>
-        ) : null}
+        {state.phase === "done" ? <AddedContainer container={state.container} /> : null}
       </div>
 
       {state.phase === "failed" ? (
@@ -166,6 +140,6 @@ export function ContainerUploadForm({ upload = uploadContainer }: ContainerUploa
           }}
         />
       ) : null}
-    </section>
+    </div>
   );
 }

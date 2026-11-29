@@ -11,7 +11,6 @@ from fastapi.responses import Response
 
 from coverage_api import run_set_reads, schemas
 from coverage_api.errors import COMMON_RESPONSES, ApiError
-from coverage_api.routes.common import BINARY_RESPONSE
 from coverage_api.security import Context, DbSession
 from coverage_api.views import run_set_out
 from coverage_core.spec import HashAlgorithm, SignatureForm
@@ -93,10 +92,9 @@ def export_demo_json(run_set: Demo, db: DbSession) -> Response:
 @router.get(
     "/containers/{container_id}/download",
     operation_id="downloadDemoContainer",
-    response_class=Response,
-    responses=BINARY_RESPONSE,
+    response_model=schemas.DownloadOut,
 )
 def download_demo_container(
     container_id: int, run_set: Demo, db: DbSession, context: Context
-) -> Response:
-    return run_set_reads.container_download(db, context.storage, run_set, container_id)
+) -> schemas.DownloadOut:
+    return run_set_reads.container_download(db, context.store, run_set, container_id)

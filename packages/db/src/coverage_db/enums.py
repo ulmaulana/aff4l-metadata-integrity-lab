@@ -13,18 +13,6 @@ from coverage_core.results import Result, Verdict
 from coverage_core.spec import HashAlgorithm, SignatureForm
 
 
-class OAuthProvider(StrEnum):
-    GITHUB = "github"
-    GOOGLE = "google"
-    SYSTEM = "system"
-    """The built-in account that owns the public demonstration run set."""
-
-
-class Role(StrEnum):
-    USER = "user"
-    ADMIN = "admin"
-
-
 class ContainerOrigin(StrEnum):
     BUILT = "built"
     UPLOADED = "uploaded"
@@ -51,7 +39,10 @@ class UploadPurpose(StrEnum):
 
 
 class AuditAction(StrEnum):
+    REGISTER = "register"
     SIGN_IN = "sign_in"
+    SIGN_IN_FAILED = "sign_in_failed"
+    """Holds neither the username tried nor the password; the actor is always empty."""
     SIGN_OUT = "sign_out"
     SIGN_OUT_EVERYWHERE = "sign_out_everywhere"
     UPLOAD = "upload"
@@ -68,6 +59,11 @@ class AuditAction(StrEnum):
     CONTAINER_DELETE = "container_delete"
     RUN_SET_DELETE = "run_set_delete"
     ACCOUNT_DELETE = "account_delete"
+    PASSWORD_CHANGE = "password_change"  # noqa: S105  # an audit action
+    PASSWORD_RESET = "password_reset"  # noqa: S105  # an audit action
+    """Set by the operator with `manage reset-password`."""
+    ADMIN_GRANT = "admin_grant"
+    ADMIN_REVOKE = "admin_revoke"
     ADMIN_SUSPEND = "admin_suspend"
     ADMIN_UNSUSPEND = "admin_unsuspend"
     ADMIN_DELETE = "admin_delete"
@@ -82,9 +78,7 @@ __all__ = [
     "ContainerOrigin",
     "HashAlgorithm",
     "MutationId",
-    "OAuthProvider",
     "Result",
-    "Role",
     "RunStatus",
     "SignatureForm",
     "UploadPurpose",

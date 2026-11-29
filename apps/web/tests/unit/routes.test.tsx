@@ -1,12 +1,13 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { RouterProvider, createMemoryRouter } from "react-router";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { routes } from "../../src/app/routes";
+import { routeFetch, signedInMe, signedOut, signedOutMe } from "./api-fixtures";
 
 const pages = [
   ["/", "Demonstration run set"],
   ["/containers", "Containers"],
-  ["/containers/c-1", "Container inspector"],
+  ["/containers/7", "Container inspector"],
   ["/mutations", "Mutations"],
   ["/runs", "Runs"],
   ["/coverage", "Coverage"],
@@ -27,6 +28,23 @@ function renderAt(path: string) {
   return router;
 }
 
+// Pages that call the api see a signed-out visitor; their own tests cover signed-in data.
+beforeEach(() => {
+  vi.stubGlobal(
+    "fetch",
+    routeFetch({
+      "GET /api/me": signedOutMe,
+      "GET /api/containers?limit=25&offset=0": signedOut,
+      "GET /api/containers/7/inspection": signedOut,
+      "GET /api/mutations?limit=200&offset=0": signedOut,
+    }),
+  );
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 describe("routes", () => {
   it.each(pages)("%s renders one h1 %s inside the app shell", async (path, heading) => {
     renderAt(path);
@@ -46,20 +64,19 @@ describe("routes", () => {
     );
   });
 
-  it("shows the evidence notice on the inspector permanently", async () => {
-    renderAt("/containers/c-1");
-    await screen.findByRole("heading", { level: 1 });
-    expect(screen.getByRole("note").textContent).toContain("Do not upload real case evidence.");
-    expect(screen.getByText("c-1").tagName).toBe("CODE");
-    for (const section of ["Members", "Checks", "Container digest", "Turtle source"]) {
-      expect(screen.getByRole("region", { name: section })).toBeDefined();
-    }
-  });
-
   it("offers Run mutation on the empty runs page", async () => {
+    // A signed-in account without runs (fixture answers in the api's shapes).
+    vi.stubGlobal(
+      "fetch",
+      routeFetch({
+        "GET /api/me": signedInMe,
+        "GET /api/runs?limit=50&offset=0": { items: [], total: 0, limit: 50, offset: 0 },
+        "GET /api/run-sets?limit=200&offset=0": { items: [], total: 0, limit: 200, offset: 0 },
+      }),
+    );
     renderAt("/runs");
     await screen.findByRole("heading", { level: 1 });
-    expect(screen.getByText("No runs yet.")).toBeDefined();
+    expect(await screen.findByText("No runs yet.")).toBeDefined();
     expect(screen.getByRole("link", { name: "Run mutation" }).getAttribute("href")).toBe(
       "/mutations",
     );
@@ -69,7 +86,10 @@ describe("routes", () => {
     const token = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_";
     const router = renderAt(`/share#${token}`);
     await screen.findByRole("heading", { level: 1, name: "Shared run set" });
-    expect(screen.getByText("No shared results to show.")).toBeDefined();
+    // The api's fixture answer is 404: the page names an unknown or revoked link.
+    expect(
+      await screen.findByText("This share link does not exist or has been revoked."),
+    ).toBeDefined();
     expect(document.body.textContent).not.toContain(token);
     // Adding ?hash= must not drop the fragment that carries the token.
     expect(router.state.location.search).toBe("?hash=sha256");
@@ -86,14 +106,6 @@ describe("routes", () => {
     },
   );
 
-  it("describes the container digest as SHA-256 on a 16 by 16 grid, whatever the hash choice", async () => {
-    renderAt("/containers/c-1?hash=sha512");
-    await screen.findByRole("heading", { level: 1 });
-    const section = screen.getByRole("region", { name: "Container digest" });
-    expect(section.textContent).toContain("SHA-256 digest of the container");
-    expect(section.textContent).toContain("16 by 16 dot grid");
-    expect(section.textContent).not.toContain("SHA-512");
-  });
   it("switches the signature form on the coverage page", async () => {
     const router = renderAt("/coverage/rs-1");
     await screen.findByRole("heading", { level: 1 });

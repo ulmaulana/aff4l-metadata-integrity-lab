@@ -21,5 +21,11 @@
     "allowJs": true,
     "checkJs": true
   },
-  "include": ["vite.config.ts", "playwright.config.ts", "security-headers.mjs", "tests/e2e"]
+  "include": [
+    "vite.config.ts",
+    "playwright.config.ts",
+    "security-headers.mjs",
+    "node-env.d.ts",
+    "tests/e2e"
+  ]
 }

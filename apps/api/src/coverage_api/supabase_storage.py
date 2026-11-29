@@ -5,18 +5,23 @@ Only the api holds the service key. The browser receives:
 
 - for uploads, a signed upload URL (`POST /object/upload/sign/{bucket}/{key}`),
   to which it sends one `PUT` with the file; Supabase fixes its lifetime at two
-  hours, and the bucket's own file size limit (set to 25 MB at deployment) is
-  the hard limit, checked again by the api when the upload is completed;
+  hours (so that is the expiry reported and recorded), and the bucket's own
+  file size limit (set to 25 MB at deployment) is the hard limit, checked
+  again by the api when the upload is completed. On completion the object is
+  copied server side (`POST /object/copy`) to a fresh key before it is read;
 - for downloads, a signed URL (`POST /object/sign/{bucket}/{key}`) valid for
   the requested seconds, with `download=<file name>` so the browser saves it.
 
 The endpoint shapes follow the Storage API as used by supabase/storage-js;
 they could not be exercised against a real project from the development
-machine and are covered by tests with an httpx mock transport.
+machine and are covered by tests with an httpx mock transport. Every
+transport failure (connection, timeout, protocol) is raised as StorageError,
+like an error answer, so callers handle both the same way.
 """
 
 import datetime as dt
 from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from typing import Any, Final
 from urllib.parse import quote, urlencode
 
@@ -70,25 +75,37 @@ class SupabaseObjectStore:
             return ObjectMissing(f"{step}: the object does not exist")
         return StorageError(f"{step}: Supabase Storage answered {response.status_code}")
 
+    @staticmethod
+    @contextmanager
+    def _guard(step: str) -> Iterator[None]:
+        """Raise a transport failure of httpx as StorageError naming the step."""
+        try:
+            yield
+        except httpx.HTTPError as error:
+            raise StorageError(f"{step}: {type(error).__name__}") from error
+
     def put(self, key: str, data: bytes, content_type: str) -> None:
-        with self._client() as client:
+        step = "storing an object"
+        with self._guard(step), self._client() as client:
             response = client.post(
                 f"{self.base}/object/{self._object_path(key)}",
                 content=data,
                 headers={"Content-Type": content_type, "x-upsert": "false"},
             )
         if response.status_code not in {200, 201}:
-            raise self._fail("storing an object", response)
+            raise self._fail(step, response)
 
     def get(self, key: str, max_bytes: int) -> bytes:
+        step = "reading an object"
         received = bytearray()
         with (
+            self._guard(step),
             self._client() as client,
             client.stream("GET", f"{self.base}/object/{self._object_path(key)}") as response,
         ):
             if response.status_code != 200:
                 response.read()
-                raise self._fail("reading an object", response)
+                raise self._fail(step, response)
             for chunk in response.iter_bytes():
                 received.extend(chunk)
                 if len(received) > max_bytes:
@@ -98,8 +115,9 @@ class SupabaseObjectStore:
     def delete(self, keys: Sequence[str]) -> None:
         if not keys:
             return
+        step = "deleting objects"
         prefixes = [check_key(key) for key in keys]
-        with self._client() as client:
+        with self._guard(step), self._client() as client:
             for start in range(0, len(prefixes), LIST_PAGE):
                 response = client.request(
                     "DELETE",
@@ -107,17 +125,33 @@ class SupabaseObjectStore:
                     json={"prefixes": prefixes[start : start + LIST_PAGE]},
                 )
                 if response.status_code not in {200, 204}:
-                    raise self._fail("deleting objects", response)
+                    raise self._fail(step, response)
+
+    def copy(self, source: str, target: str) -> None:
+        step = "copying an object"
+        body = {
+            "bucketId": self.bucket,
+            "sourceKey": check_key(source),
+            "destinationKey": check_key(target),
+        }
+        with self._guard(step), self._client() as client:
+            response = client.post(f"{self.base}/object/copy", json=body)
+        if response.status_code not in {200, 201}:
+            raise self._fail(step, response)
 
     def signed_upload(
         self, key: str, *, content_type: str, max_bytes: int, expires_in: dt.timedelta
     ) -> SignedRequest:
-        with self._client() as client:
+        """A signed upload URL. Its lifetime is Supabase's fixed two hours, whatever
+        `expires_in` asks for, and that real expiry is what is returned."""
+        step = "signing an upload"
+        with self._guard(step), self._client() as client:
             response = client.post(f"{self.base}/object/upload/sign/{self._object_path(key)}")
+            if response.status_code == 200:
+                relative = _string(response.json(), "url")
         if response.status_code != 200:
-            raise self._fail("signing an upload", response)
-        relative = _string(response.json(), "url")
-        expires_at = dt.datetime.now(dt.UTC) + min(expires_in, SIGNED_UPLOAD_LIFETIME)
+            raise self._fail(step, response)
+        expires_at = dt.datetime.now(dt.UTC) + SIGNED_UPLOAD_LIFETIME
         return SignedRequest(
             url=f"{self.base}{relative}",
             method="PUT",
@@ -128,21 +162,23 @@ class SupabaseObjectStore:
     def signed_download(
         self, key: str, *, filename: str, content_type: str, expires_in: dt.timedelta
     ) -> SignedRequest:
+        step = "signing a download"
         seconds = max(1, int(expires_in.total_seconds()))
-        with self._client() as client:
+        with self._guard(step), self._client() as client:
             response = client.post(
                 f"{self.base}/object/sign/{self._object_path(key)}", json={"expiresIn": seconds}
             )
+            if response.status_code == 200:
+                relative = _string(response.json(), "signedURL")
         if response.status_code != 200:
-            raise self._fail("signing a download", response)
-        relative = _string(response.json(), "signedURL")
+            raise self._fail(step, response)
         separator = "&" if "?" in relative else "?"
         url = f"{self.base}{relative}{separator}{urlencode({'download': filename})}"
         expires_at = dt.datetime.now(dt.UTC) + dt.timedelta(seconds=seconds)
         return SignedRequest(url, "GET", {}, expires_at.replace(microsecond=0))
 
     def list_objects(self) -> Iterator[StoredObject]:
-        with self._client() as client:
+        with self._guard("listing objects"), self._client() as client:
             for folder in self._list(client, ""):
                 if folder.get("id") is not None or not str(folder.get("name", "")).isdigit():
                     continue
@@ -157,7 +193,7 @@ class SupabaseObjectStore:
                     yield StoredObject(key, _timestamp(entry))
 
     def list_ledger(self) -> Iterator[StoredObject]:
-        with self._client() as client:
+        with self._guard("listing objects"), self._client() as client:
             for entry in self._list(client, LEDGER_PREFIX):
                 if entry.get("id") is None:
                     continue

@@ -9,14 +9,17 @@ short-lived and carry no session state:
 - the schema comes from the libpq `options` startup parameter
   (`-c search_path=coverage`), never from a session-level SET;
 - locks are transaction-scoped only (row locks, pg_advisory_xact_lock), and
-  nothing LISTENs.
+  nothing LISTENs;
+- a connection attempt gives up after CONNECT_TIMEOUT_SECONDS, so an
+  unreachable database fails a request quickly instead of holding the function
+  until the platform's limit.
 
 The same settings work unchanged against a local PostgreSQL server.
 """
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, Final
 
 from sqlalchemy import Engine, create_engine, pool
 from sqlmodel import Session
@@ -24,6 +27,7 @@ from sqlmodel import Session
 from coverage_db.settings import DEFAULT_SCHEMA, check_schema_name, libpq_url, sqlalchemy_url
 
 __all__ = [
+    "CONNECT_TIMEOUT_SECONDS",
     "connection_options",
     "create_db_engine",
     "libpq_url",
@@ -32,11 +36,15 @@ __all__ = [
 ]
 
 
+CONNECT_TIMEOUT_SECONDS: Final = 10
+
+
 def connection_options(schema: str = DEFAULT_SCHEMA) -> dict[str, Any]:
     """psycopg connection arguments every lab connection uses."""
     return {
         "options": f"-c search_path={check_schema_name(schema)}",
         "prepare_threshold": None,
+        "connect_timeout": CONNECT_TIMEOUT_SECONDS,
     }
 
 

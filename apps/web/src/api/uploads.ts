@@ -5,8 +5,9 @@
  *
  *   1. POST <startPath>           -> {upload_id, upload_url, method, headers, max_bytes, expires_at}
  *   2. <method> <upload_url>      the file, with exactly the returned headers
- *   3. POST <completePath(id)>    -> the recorded object, or an API error naming
- *                                    why it was rejected
+ *   3. complete(upload_id)        records it: by default POST <completePath(id)>, which
+ *                                    answers with the recorded object or an API error
+ *                                    naming why it was rejected
  *
  * The upload URL is a Supabase Storage signed URL in production and a local api
  * URL in development; it is accepted only on this origin under /api/ or on the
@@ -14,11 +15,30 @@
  * origins the Content-Security-Policy allows.
  */
 
-import { API_PREFIX, ApiError, MissingCsrfTokenError, apiFetch } from "./client";
+import {
+  ApiError,
+  MissingCsrfTokenError,
+  NetworkError,
+  apiFetch,
+  buildStorageOrigin,
+  describeApiError,
+  isApiError,
+  resolveSignedUrl,
+} from "./client";
 import { MIB, formatSize } from "../lib/format";
+import type { ContainerOut, UploadStart } from "./types";
 
 /** Containers: at most 25 MiB (PRD section 8, coverage_core.limits). */
 export const CONTAINER_UPLOAD_LIMIT = 25 * MIB;
+/** Screenshot or log of a manual run: at most 5 MiB (apps/api routes/common.py). */
+export const EVIDENCE_UPLOAD_LIMIT = 5 * MIB;
+
+/**
+ * Why an upload can be refused while the stored files fit: the api reserves
+ * the full limit of every started upload until its signed link expires
+ * (UsageOut.storage_reserved_bytes).
+ */
+export const PENDING_UPLOADS_NOTE = `Uploads that were started but not completed count against the storage quota too: each reserves its full limit (${formatSize(CONTAINER_UPLOAD_LIMIT)} for a container, ${formatSize(EVIDENCE_UPLOAD_LIMIT)} for a screenshot or log) until its upload link expires.`;
 
 /** The three steps, named the way an error names the step that failed. */
 export type UploadStep = "prepare" | "send" | "check";
@@ -50,28 +70,6 @@ export interface UploadTicket {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** The storage origin this build allows ("" when uploads stay on this origin). */
-export function buildStorageOrigin(): string {
-  return import.meta.env.VITE_COVERAGE_STORAGE_ORIGIN ?? "";
-}
-
-/**
- * Accepts an upload URL only on this origin under /api/ (local storage backend)
- * or on the configured storage origin over https, never with credentials.
- */
-export function resolveUploadUrl(raw: string, storageOrigin: string = buildStorageOrigin()): URL {
-  const { origin } = window.location;
-  const url = new URL(raw, origin);
-  const local = url.origin === origin && url.pathname.startsWith(API_PREFIX);
-  const storage = storageOrigin !== "" && url.origin === storageOrigin && url.protocol === "https:";
-  if ((!local && !storage) || url.username !== "" || url.password !== "") {
-    throw new TypeError(
-      `The upload URL points to an origin this page does not allow: ${url.origin}`,
-    );
-  }
-  return url;
 }
 
 /** Reads the api's upload ticket, rejecting anything that does not match the contract. */
@@ -108,7 +106,7 @@ export function parseUploadTicket(
 
   return {
     uploadId: String(uploadId),
-    url: resolveUploadUrl(rawUrl, storageOrigin),
+    url: resolveSignedUrl(rawUrl, storageOrigin),
     method: upperMethod,
     headers: requestHeaders,
     maxBytes,
@@ -169,22 +167,49 @@ function apiStepFailure(step: UploadStep, error: unknown): unknown {
   if (error instanceof MissingCsrfTokenError) {
     return new UploadFailure(step, "Sign in to upload files.", { cause: error });
   }
-  if (error instanceof ApiError) return new UploadFailure(step, error.message, { cause: error });
+  if (step === "prepare" && isApiError(error, 409, "quota_exceeded")) {
+    // The api names the numbers; the reservations of unfinished uploads are part of them.
+    return new UploadFailure(step, `${describeApiError(error)} ${PENDING_UPLOADS_NOTE}`, {
+      cause: error,
+    });
+  }
+  if (error instanceof ApiError || error instanceof NetworkError) {
+    // The api's own message, or the status: never the request path.
+    return new UploadFailure(step, describeApiError(error), { cause: error });
+  }
   if (error instanceof Error) return new UploadFailure(step, error.message, { cause: error });
   return new UploadFailure(step, String(error));
 }
 
-export interface SignedUploadOptions {
-  startPath: string;
-  completePath: (uploadId: string) => string;
-  file: File;
-  /** Client-side limit, checked before anything is sent. */
-  limitBytes: number;
+/** Progress and cancellation of one upload, for the page that shows it. */
+export interface UploadCallbacks {
   onStep?: (step: UploadStep) => void;
   onProgress?: (progress: UploadProgress) => void;
   signal?: AbortSignal;
   storageOrigin?: string;
 }
+
+/**
+ * The last step, which records the uploaded file: by default a body-less POST
+ * to `completePath(uploadId)`; a `complete` callback replaces it, for example to
+ * record a manual result with `evidence_upload_id`.
+ */
+export type CompleteStep =
+  | { completePath: (uploadId: string) => string; complete?: undefined }
+  | {
+      complete: (uploadId: string, signal: AbortSignal | undefined) => Promise<unknown>;
+      completePath?: undefined;
+    };
+
+export type SignedUploadOptions = UploadCallbacks &
+  CompleteStep & {
+    startPath: string;
+    /** JSON body of the start request, for example {file_name, size}. */
+    startBody: unknown;
+    file: File;
+    /** Client-side limit, checked before anything is sent. */
+    limitBytes: number;
+  };
 
 /**
  * Runs the three upload steps and returns the api's answer to the last one.
@@ -200,6 +225,7 @@ export async function uploadThroughSignedUrl(options: SignedUploadOptions): Prom
   try {
     const body = await apiFetch(options.startPath, {
       method: "POST",
+      json: options.startBody,
       ...(signal === undefined ? {} : { signal }),
     });
     ticket = parseUploadTicket(body, options.storageOrigin ?? buildStorageOrigin());
@@ -219,6 +245,7 @@ export async function uploadThroughSignedUrl(options: SignedUploadOptions): Prom
 
   onStep?.("check");
   try {
+    if (options.complete !== undefined) return await options.complete(ticket.uploadId, signal);
     return await apiFetch(options.completePath(ticket.uploadId), {
       method: "POST",
       ...(signal === undefined ? {} : { signal }),
@@ -228,38 +255,32 @@ export async function uploadThroughSignedUrl(options: SignedUploadOptions): Prom
   }
 }
 
-/** What the page shows about a container the api recorded. */
-export interface UploadedContainer {
-  id: number;
-  displayName: string;
-  digest: string;
-  size: number;
+function isContainer(body: unknown): body is ContainerOut {
+  return (
+    isRecord(body) &&
+    typeof body.id === "number" &&
+    typeof body.display_name === "string" &&
+    typeof body.digest === "string" &&
+    typeof body.size === "number"
+  );
 }
 
-function parseUploadedContainer(body: unknown): UploadedContainer {
-  if (
-    !isRecord(body) ||
-    typeof body.id !== "number" ||
-    typeof body.display_name !== "string" ||
-    typeof body.digest !== "string" ||
-    typeof body.size !== "number"
-  ) {
-    throw new UploadFailure("check", "The api's answer does not describe a container.");
-  }
-  return { id: body.id, displayName: body.display_name, digest: body.digest, size: body.size };
-}
-
-/** Uploads one container (PRD F3) through the signed-URL flow. */
+/** Uploads one container (PRD F3) through the signed-URL flow; returns what the api recorded. */
 export async function uploadContainer(
   file: File,
-  options: Pick<SignedUploadOptions, "onStep" | "onProgress" | "signal" | "storageOrigin"> = {},
-): Promise<UploadedContainer> {
+  options: UploadCallbacks = {},
+): Promise<ContainerOut> {
+  const start: UploadStart = { file_name: file.name, size: file.size };
   const body = await uploadThroughSignedUrl({
     ...options,
     startPath: "/api/containers/uploads",
+    startBody: start,
     completePath: (uploadId) => `/api/containers/uploads/${encodeURIComponent(uploadId)}/complete`,
     file,
     limitBytes: CONTAINER_UPLOAD_LIMIT,
   });
-  return parseUploadedContainer(body);
+  if (!isContainer(body)) {
+    throw new UploadFailure("check", "The api's answer does not describe a container.");
+  }
+  return body;
 }

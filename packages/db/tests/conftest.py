@@ -18,9 +18,8 @@ from coverage_core.adapters.base import VerifierAdapter
 from coverage_core.builder import BuildOptions, SignatureOptions, build_container, sample_files
 from coverage_core.pki import KeyType
 from coverage_core.spec import SignatureForm
-from coverage_db.accounts import upsert_oauth_user
+from coverage_db.accounts import create_user
 from coverage_db.engine import create_db_engine
-from coverage_db.enums import OAuthProvider, Role
 from coverage_db.models import User
 from coverage_db.queue import ProcrastinateDeferrer, RunDeferrer, create_app
 from coverage_db.storage import LocalObjectStore
@@ -107,18 +106,17 @@ def deferrer(test_database: TestDatabase) -> RunDeferrer:
 
 @pytest.fixture
 def make_user(db: Session) -> Callable[[str], User]:
-    """Create a fixture account with a GitHub subject and commit it."""
+    """Create a fixture account `fixture-<name>` without a password and commit it."""
 
-    def create(subject: str) -> User:
-        user = upsert_oauth_user(
+    def create(name: str) -> User:
+        user = create_user(
             db,
-            provider=OAuthProvider.GITHUB,
-            subject=subject,
-            display_name=f"Fixture user {subject}",
-            email=f"{subject}@example.test",
-            role=Role.USER,
+            username=f"fixture-{name}",
+            display_name=f"Fixture user {name}",
+            password_hash=None,
             now=NOW,
         )
+        assert user is not None, "fixture usernames are unique within a test"
         db.commit()
         return user
 

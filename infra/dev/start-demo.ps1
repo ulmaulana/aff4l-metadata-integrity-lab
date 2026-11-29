@@ -215,7 +215,7 @@ function Get-UrlHost([string] $Url) {
 
 Test-Required @('COVERAGE_DATABASE_URL', 'COVERAGE_PUBLIC_URL')
 if ((Get-Setting 'COVERAGE_PUBLIC_URL') -and (Get-Setting 'COVERAGE_PUBLIC_URL').TrimEnd('/') -ne $WebUrl) {
-    $problems.Add("COVERAGE_PUBLIC_URL must be $WebUrl (the web preview origin; the OAuth callback is $WebUrl/api/auth/github/callback)")
+    $problems.Add("COVERAGE_PUBLIC_URL must be $WebUrl (the web preview origin, which the api requires as the Origin of every form)")
 }
 if ($Settings.Contains('COVERAGE_RUNNER_SOCKET')) { $problems.Add('COVERAGE_RUNNER_SOCKET is obsolete (ADR 0006); remove it') }
 
@@ -243,8 +243,9 @@ else {
         $problems.Add('VITE_COVERAGE_STORAGE_ORIGIN must equal COVERAGE_SUPABASE_URL (the project origin)')
     }
 }
-if (-not (Get-Setting 'COVERAGE_GITHUB_CLIENT_ID') -or -not (Get-Setting 'COVERAGE_GITHUB_CLIENT_SECRET')) {
-    Write-Host '  NOTE: no GitHub OAuth app configured; visitors can open the public demo run set, but nobody can sign in.' -ForegroundColor Yellow
+$obsolete = @('COVERAGE_GITHUB_CLIENT_ID', 'COVERAGE_GITHUB_CLIENT_SECRET', 'COVERAGE_GOOGLE_CLIENT_ID', 'COVERAGE_GOOGLE_CLIENT_SECRET', 'COVERAGE_ADMIN_SUBJECTS') | Where-Object { $Settings.Contains($_) }
+if ($obsolete) {
+    Write-Host "  NOTE: $($obsolete -join ', ') are no longer used (local accounts, ADR 0007) and are ignored; remove them from $(Split-Path -Leaf $EnvFile)." -ForegroundColor Yellow
 }
 
 if ($problems.Count -gt 0) {
@@ -340,5 +341,7 @@ if ($failed) { exit 1 }
 Write-Host ''
 Write-Host "AFF4-L Coverage Lab is running in $Mode mode: $WebUrl" -ForegroundColor Green
 Write-Host 'Runs are executed inside the api process and recorded as not sandboxed (sandboxed: false).'
+Write-Host 'Accounts: register in the browser. Give an account the admin role with:'
+Write-Host '  uv run --package coverage-api python -m coverage_api.manage set-admin <username>'
 Write-Host 'Stop everything with: powershell -ExecutionPolicy Bypass -File infra\dev\start-demo.ps1 -Stop'
 if ($OpenBrowser) { Start-Process $WebUrl }

@@ -110,8 +110,14 @@ spacing:
   row-display: 96px
   row-compact: 44px
   bar: 88px
+  sidebar: 248px
 components:
-  app-bar:
+  sidebar:
+    backgroundColor: "{colors.neutral}"
+    textColor: "{colors.primary}"
+    typography: "{typography.label-md}"
+    width: "{spacing.sidebar}"
+  menu-bar:
     backgroundColor: "{colors.neutral}"
     textColor: "{colors.primary}"
     typography: "{typography.label-md}"
@@ -301,10 +307,21 @@ transform. Use at most three weights on one screen.
 
 ## Layout
 
-A fixed 12 column grid with a 40px outer margin and 24px gutters, designed for
-desktop widths from 1280px. The application bar is 88px tall and spans the
-full width: mark and name on the left, the five page names in the middle, a
-segmented control on the right. There is no sidebar.
+Navigation is a fixed sidebar on the left, 248px wide, on concrete, separated
+from the content by the engraved hairline. From the top:
+- The mark and product name, in an 88px row.
+- The five workflow pages as numbered items, in the order the work is done:
+  1 Containers, 2 Mutations, 3 Runs, 4 Coverage, 5 Diff.
+- An engraved hairline.
+- Method, then Account and Admin for signed-in users (Admin only for admins),
+  or Sign in and Create account for visitors.
+The sidebar holds no other controls.
+
+The content to the right of the sidebar uses a fixed 12 column grid with a
+40px outer margin and 24px gutters, designed for desktop widths from 1280px.
+Below 1024px the sidebar is replaced by an 88px menu bar spanning the full
+width: the mark and name on the left, a "Menu" button on the right. The button
+opens the same navigation as a drawer that pushes the content down.
 
 Content is built from full-width rows separated by engraved hairlines rather
 than from cards. Two row heights exist: 96px for rows that end in a display
@@ -367,12 +384,18 @@ With `prefers-reduced-motion`, every change is instant.
 
 ## Components
 
-- **Application bar:** Mark, product name, five navigation items and one
-  segmented control. The active page is ink with a 6px ink dot after the
-  label; the others are label gray.
+- **Sidebar:** Mark, product name, the five numbered workflow items, a
+  hairline, then the account items (Layout). Each workflow item shows its step
+  number in code-sm label gray before the label. The active page is ink with a
+  6px ink dot after the label; the others are label gray. Every item is at
+  least 44px tall.
+- **Menu bar:** Below 1024px only: mark, product name and a secondary "Menu"
+  button that opens the sidebar's items as a drawer.
 - **Segmented control:** Two or three square segments that touch. Active is
   ink with paper text, inactive is paper with ink text. Used for the hash
-  algorithm and the signature form.
+  algorithm and the signature form. It sits in the header of the pages whose
+  content it changes, under a visible label ("Hash algorithm", "Signature
+  form"), never in the navigation.
 - **Buttons:** Primary is an ink rectangle with paper text, one per screen.
   Secondary is paper with ink text. The icon button is a 36px paper square
   with a plus or an arrow drawn in ink.

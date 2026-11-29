@@ -8,6 +8,7 @@
     "pnpm": "10.19.0"
   },
   "scripts": {
+    "dev": "node infra/dev/dev.mjs",
     "deps:check": "node infra/scripts/check-npm-denylist.mjs",
     "design:lint": "designmd lint docs/DESIGN.md",
     "lint": "pnpm -r lint",

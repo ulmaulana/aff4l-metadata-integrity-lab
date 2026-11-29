@@ -1,8 +1,10 @@
 import { cn } from "../../lib/cn";
 import {
   BASELINE_VERDICT_LABELS,
+  RUN_PROGRESS_LABELS,
   RUN_RESULT_LABELS,
   type BaselineVerdict,
+  type RunProgress,
   type RunResult,
 } from "../../lib/status";
 
@@ -14,7 +16,7 @@ const sizeClasses: Readonly<Record<StatusMarkSize, string>> = {
   lg: "size-7", // 28px, coverage matrix
 };
 
-type MarkShape = RunResult | `baseline-${BaselineVerdict}`;
+type MarkShape = RunResult | `baseline-${BaselineVerdict}` | RunProgress;
 
 const shapeClass = "transition-colors";
 
@@ -80,7 +82,34 @@ function MarkShapes({ shape }: { shape: MarkShape }) {
           <rect x="4.5" y="9" width="11" height="2" className={cn(shapeClass, "fill-primary")} />
         </>
       );
+    case "queued":
+      // Empty ring of round graphite dots: the run's dot has not filled yet.
+      return <DottedRing className="stroke-graphite" />;
+    case "running":
+      // Ring of round ink dots around a half-filled ink centre.
+      return (
+        <>
+          <DottedRing className="stroke-primary" />
+          <path d="M10 5.5A4.5 4.5 0 0 0 10 14.5Z" className={cn(shapeClass, "fill-primary")} />
+        </>
+      );
   }
+}
+
+/** Sixteen round dots on an even pitch (DESIGN.md "Shapes": dotted lines). */
+function DottedRing({ className }: { className: string }) {
+  return (
+    <circle
+      cx="10"
+      cy="10"
+      r="9"
+      pathLength={32}
+      strokeDasharray="0 2"
+      strokeLinecap="round"
+      strokeWidth={2}
+      className={cn(shapeClass, "fill-none", className)}
+    />
+  );
 }
 
 /**
@@ -98,14 +127,25 @@ interface StatusMarkCommonProps {
   className?: string;
 }
 
+/**
+ * A finished run's result, a baseline run's verdict, or the progress of a run
+ * that has neither yet (queued or running).
+ */
 export type StatusMarkProps = StatusMarkCommonProps &
-  ({ result: RunResult; baseline?: never } | { baseline: BaselineVerdict; result?: never });
+  (
+    | { result: RunResult; baseline?: never; progress?: never }
+    | { baseline: BaselineVerdict; result?: never; progress?: never }
+    | { progress: RunProgress; result?: never; baseline?: never }
+  );
 
 function describeMark(props: StatusMarkProps): { shape: MarkShape; word: string } {
   if (props.result !== undefined) {
     return { shape: props.result, word: RUN_RESULT_LABELS[props.result] };
   }
-  return { shape: `baseline-${props.baseline}`, word: BASELINE_VERDICT_LABELS[props.baseline] };
+  if (props.baseline !== undefined) {
+    return { shape: `baseline-${props.baseline}`, word: BASELINE_VERDICT_LABELS[props.baseline] };
+  }
+  return { shape: props.progress, word: RUN_PROGRESS_LABELS[props.progress] };
 }
 
 /** A status dot: 14px in the run strip, 20px by default, 28px in the matrix. */

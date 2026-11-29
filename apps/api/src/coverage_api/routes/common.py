@@ -3,10 +3,11 @@
 import datetime as dt
 import re
 from collections.abc import Sequence
-from typing import Any, Final
+from typing import Final
 
 from fastapi import UploadFile
 from fastapi.responses import Response
+from sqlmodel import Session
 
 from coverage_api import schemas
 from coverage_api.context import ApiContext
@@ -18,14 +19,17 @@ from coverage_core.spec import HashAlgorithm, SignatureForm
 from coverage_db.enums import UploadPurpose
 from coverage_db.models import Container, RunSet
 from coverage_db.operations import reject_upload
+from coverage_db.quotas import check_storage
 from coverage_db.storage import ObjectStore, unit_of_work
 from coverage_db.uploads import (
     MAX_PENDING_UPLOADS,
+    UPLOAD_URL_LIFETIME,
     count_pending_uploads,
     create_pending_upload,
     get_pending_upload,
+    release_expired_uploads,
+    set_upload_expiry,
 )
-from sqlmodel import Session
 
 MIB: Final = 1024 * 1024
 CONTAINER_LIMIT: Final = DEFAULT_LIMITS.max_container_bytes  # 25 MiB (PRD section 8)
@@ -146,38 +150,47 @@ def issue_upload(
     now: dt.datetime,
     run_id: int | None = None,
 ) -> schemas.UploadTicketOut:
-    """Record a pending upload and sign one upload URL for its new object key; commits."""
-    if count_pending_uploads(db, owner_id, now) >= MAX_PENDING_UPLOADS:
-        raise ApiError(
-            409,
-            "too_many_uploads",
-            f"Starting the upload failed: {MAX_PENDING_UPLOADS} uploads are already open. "
-            "Complete them or wait 15 minutes.",
+    """Record a pending upload and sign one upload URL for its new object key; commits.
+
+    The caller has locked the account row. Uploads whose URL expired are
+    released first; the new URL then reserves `max_bytes` of the storage quota
+    until it expires (coverage_db.uploads), and the expiry returned is the
+    signed URL's real one.
+    """
+    with unit_of_work(db, context.store) as files:  # one transaction, under the caller's lock
+        release_expired_uploads(db, files, owner_id, now)
+        if count_pending_uploads(db, owner_id, now) >= MAX_PENDING_UPLOADS:
+            raise ApiError(
+                409,
+                "too_many_uploads",
+                f"Starting the upload failed: {MAX_PENDING_UPLOADS} uploads are already open. "
+                "Complete them or wait until their links expire.",
+            )
+        check_storage(db, owner_id, max_bytes, context.quotas)
+        pending = create_pending_upload(
+            db,
+            owner_id=owner_id,
+            purpose=purpose,
+            max_bytes=max_bytes,
+            content_type=content_type,
+            display_name=display_name,
+            run_id=run_id,
+            now=now,
         )
-    pending = create_pending_upload(
-        db,
-        owner_id=owner_id,
-        purpose=purpose,
-        max_bytes=max_bytes,
-        content_type=content_type,
-        display_name=display_name,
-        run_id=run_id,
-        now=now,
-    )
-    signed = context.store.signed_upload(
-        pending.object_key,
-        content_type=content_type,
-        max_bytes=max_bytes,
-        expires_in=pending.expires_at - now,
-    )
-    db.commit()
+        signed = context.store.signed_upload(
+            pending.object_key,
+            content_type=content_type,
+            max_bytes=max_bytes,
+            expires_in=UPLOAD_URL_LIFETIME,
+        )
+        set_upload_expiry(db, pending, signed.expires_at)
     return schemas.UploadTicketOut(
         upload_id=pending.id,
         upload_url=signed.url,
         method="PUT",
         headers=signed.headers,
         max_bytes=max_bytes,
-        expires_at=min(signed.expires_at, pending.expires_at),
+        expires_at=signed.expires_at,
     )
 
 
@@ -189,8 +202,11 @@ def discard_upload(
     purpose: UploadPurpose,
     now: dt.datetime,
 ) -> None:
-    """Forget a refused upload and delete its object (after a rolled-back attempt)."""
+    """Mark a refused upload used and delete its object (after a rolled-back attempt).
+
+    Its row and reservation stay until the signed URL expires.
+    """
     with unit_of_work(db, context.store) as files:
         pending = get_pending_upload(db, owner_id, upload_id, purpose, now, for_update=True)
         if pending is not None:
-            reject_upload(db, files, pending)
+            reject_upload(db, files, pending, now)

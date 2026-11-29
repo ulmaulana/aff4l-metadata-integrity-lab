@@ -73,7 +73,7 @@ Rules for new files:
 - Python 3.13, uv 0.11.21, Ruff 0.17, mypy 2.4, pytest 9
 - rdflib 7.6, cryptography 50, OpenSSL 3.0 command line for CMS verification
 - FastAPI 0.165, Uvicorn 0.54, Pydantic 2.14, pydantic-settings 2.16,
-  Authlib 1.9, python-multipart, httpx
+  python-multipart, httpx
 - PostgreSQL 17, psycopg 3.3, SQLModel 0.0.50, Alembic 1.20,
   Procrastinate 3.12 (PostgreSQL-backed job queue processed in batches, no
   Redis, no LISTEN/NOTIFY)
@@ -141,6 +141,7 @@ runs on Vercel and Supabase only; there is no server to manage
 ## Commands
 
 ```powershell
+pnpm dev                                    # local development in one terminal: database, migrations, api, queue loop, web
 uv sync --all-packages                      # install all Python members
 pnpm install                                # install all JavaScript members
 uv run --package coverage-db alembic upgrade head
@@ -194,6 +195,12 @@ a check fails, fix the cause; do not skip, silence or delete the test.
 - Sessions are server-side. Cookies are `HttpOnly`, `Secure`, `SameSite=Lax`.
   State-changing requests need the CSRF header. The web and the api share one
   origin on Vercel; no CORS.
+- Accounts are local: a username and a password, no email and no third-party
+  sign-in (`docs/adr/0007-local-accounts.md`). Passwords are hashed with
+  Argon2id via cryptography (`coverage_db.credentials`) and are never logged,
+  stored or echoed in plain text: not in responses (validation errors
+  included), audit events, manifests or command-line arguments. Admins are set
+  only with `manage set-admin`.
 - Supabase: the api function connects through the transaction pooler
   (port 6543) with psycopg prepared statements disabled; migrations, backups
   and restores use the session pooler (port 5432). The lab's tables and the
@@ -210,7 +217,7 @@ a check fails, fix the cause; do not skip, silence or delete the test.
   on Vercel; only the reference verifier and OpenSSL run in the service
   (`docs/adr/0006-run-execution.md`).
 - The internal endpoints called by `pg_cron` require a secret header.
-- Log events, never file contents, tokens or email addresses.
+- Log events, never file contents, tokens, passwords or usernames.
 
 ## Web UI
 

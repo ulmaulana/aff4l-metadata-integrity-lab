@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { useState } from "react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CodeViewer, splitLines } from "../../src/components/ui/CodeViewer";
@@ -133,6 +134,55 @@ describe("DataTable", () => {
     }
   });
 
+  it("lets the page control the open rows and move the focus to one of them", () => {
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      value: scrollIntoView,
+    });
+    const changes: string[][] = [];
+    function Controlled() {
+      const [open, setOpen] = useState<ReadonlySet<string>>(
+        () => new Set(["information.turtle.hashes"]),
+      );
+      return (
+        <DataTable
+          caption="Members"
+          columns={memberColumns}
+          data={members}
+          getRowId={(row) => row.name}
+          getRowLabel={(row) => row.name}
+          renderExpandedRow={(row) => <p>Detail of {row.name}</p>}
+          expandedRowIds={open}
+          onExpandedChange={(next) => {
+            changes.push([...next]);
+            setOpen(next);
+          }}
+          focusRowId="information.turtle.hashes"
+        />
+      );
+    }
+    try {
+      render(<Controlled />);
+      const hashes = screen.getByRole("button", {
+        name: "Details for information.turtle.hashes",
+      });
+      expect(hashes.getAttribute("aria-expanded")).toBe("true");
+      expect(screen.getByText("Detail of information.turtle.hashes")).toBeDefined();
+      expect(document.activeElement).toBe(hashes);
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "start" });
+
+      const turtle = screen.getByRole("button", { name: "Details for information.turtle" });
+      fireEvent.click(turtle);
+      expect(changes).toEqual([["information.turtle.hashes", "information.turtle"]]);
+      expect(turtle.getAttribute("aria-expanded")).toBe("true");
+      // The focus stays where the user is; it moves only when focusRowId changes.
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    } finally {
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    }
+  });
+
   it("closes the last dark hairline with a light one", () => {
     render(
       <DataTable
@@ -232,6 +282,96 @@ describe("RunStrip", () => {
         .getAllByRole("listitem")
         .map((item) => item.textContent),
     ).toEqual(["Detected", "Missed", "Not supported"]);
+  });
+
+  it("draws baseline runs with their verdict marks in time order with the other runs", () => {
+    const mixed = [
+      ...runs,
+      {
+        id: "v",
+        baseline: "valid",
+        finishedAt: "2026-11-27T10:00:00Z",
+        description: "M12 on verifier A",
+      },
+      {
+        id: "i",
+        baseline: "invalid",
+        finishedAt: "2026-11-27T10:00:04Z",
+        description: "M12 on verifier B",
+      },
+      {
+        id: "e",
+        baseline: "error",
+        finishedAt: "2026-11-27T10:00:05Z",
+        description: "M12 on verifier C",
+      },
+    ] as const;
+    render(
+      <MemoryRouter>
+        <RunStrip label="Runs in time order" runs={mixed} />
+      </MemoryRouter>,
+    );
+    const items = within(screen.getByRole("list", { name: "Runs in time order" })).getAllByRole(
+      "listitem",
+    );
+    expect(
+      items.map((item) => item.querySelector("[data-status]")?.getAttribute("data-status")),
+    ).toEqual([
+      "baseline-valid",
+      "detected",
+      "missed",
+      "not_supported",
+      "baseline-invalid",
+      "baseline-error",
+    ]);
+    expect(within(at(items, 0)).getByRole("img").getAttribute("aria-label")).toBe(
+      "M12 on verifier A: Valid (baseline verdict), 2026-11-27 10:00:00 UTC",
+    );
+    expect(within(at(items, 4)).getByRole("img").getAttribute("aria-label")).toBe(
+      "M12 on verifier B: Invalid (baseline verdict), 2026-11-27 10:00:04 UTC",
+    );
+    // Each mark keeps the 14px size; the shapes differ, not only the color.
+    for (const item of items) {
+      expect(item.querySelector("[data-status]")?.getAttribute("class")).toContain("size-3.5");
+    }
+    const legend = screen.getByRole("list", { name: "Legend" });
+    expect(
+      within(legend)
+        .getAllByRole("listitem")
+        .map((item) => item.querySelector("[data-status]")?.getAttribute("data-status")),
+    ).toEqual([
+      "detected",
+      "missed",
+      "not_supported",
+      "baseline-valid",
+      "baseline-invalid",
+      "baseline-error",
+    ]);
+    expect(
+      within(legend)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Detected", "Missed", "Not supported", "Valid", "Invalid", "Error"]);
+  });
+
+  it("lists Error once in the legend when a result and a baseline verdict are both Error", () => {
+    render(
+      <MemoryRouter>
+        <RunStrip
+          label="Runs in time order"
+          runs={[
+            { id: "r", result: "error", finishedAt: "2026-11-27T10:00:01Z", description: "M1" },
+            { id: "b", baseline: "error", finishedAt: "2026-11-27T10:00:02Z", description: "M12" },
+          ]}
+        />
+      </MemoryRouter>,
+    );
+    const legend = screen.getByRole("list", { name: "Legend" });
+    expect(
+      within(legend)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Error"]);
   });
 });
 

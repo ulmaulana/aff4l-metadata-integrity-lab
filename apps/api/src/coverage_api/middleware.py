@@ -1,7 +1,7 @@
 """ASGI middleware: request log, per-address rate limit and the Origin check.
 
-Security headers (CSP, HSTS, frame and referrer policies) are set by the web
-deployment (apps/web/vercel.json) and are not repeated here. The web and the
+Security headers (CSP, HSTS, frame and referrer policies) are set by the
+deployment (the root vercel.json) and are not repeated here. The web and the
 api share one origin, so there is no CORS handling.
 """
 
@@ -17,7 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from coverage_api.cookies import Cookies
+from coverage_api.cookies import SESSION_COOKIE, Cookies
 from coverage_api.errors import error_response
 from coverage_db import rate_limit
 
@@ -63,6 +63,15 @@ def client_address(scope: Scope, trusted_header: str | None) -> str:
     return str(client[0]) if client else "unknown"
 
 
+def _sets_session_cookie(headers: list[tuple[bytes, bytes]]) -> bool:
+    """Whether the response itself sets or clears the session cookie (sign-in, sign-out)."""
+    prefix = f"{SESSION_COOKIE}=".encode("latin-1")
+    return any(
+        name.lower() == b"set-cookie" and value.lstrip().startswith(prefix)
+        for name, value in headers
+    )
+
+
 class RequestLogMiddleware:
     """Gives each request an id, renews refreshed session cookies, logs one line per request.
 
@@ -89,7 +98,11 @@ class RequestLogMiddleware:
                 headers.append((b"x-request-id", request_id.encode("ascii")))
                 state: dict[str, Any] = scope.get("state", {})
                 refresh = state.get(REFRESH_STATE_KEY)
-                if isinstance(refresh, tuple) and len(refresh) == 2:
+                if (
+                    isinstance(refresh, tuple)
+                    and len(refresh) == 2
+                    and not _sets_session_cookie(headers)
+                ):
                     headers.extend(self.cookies.session_headers(str(refresh[0]), str(refresh[1])))
                 message["headers"] = headers
             await send(message)
@@ -151,9 +164,7 @@ class ContentTooLargeMiddleware:
 class DatabaseRateLimiter:
     """120 requests per address per minute, counted in PostgreSQL (shared by all instances)."""
 
-    def __init__(
-        self, engine: Engine, key: bytes, limit: int, clock: Callable[[], Any]
-    ) -> None:
+    def __init__(self, engine: Engine, key: bytes, limit: int, clock: Callable[[], Any]) -> None:
         self.engine = engine
         self.key = key
         self.limit = limit
@@ -168,8 +179,9 @@ class DatabaseRateLimiter:
         """
         try:
             with Session(self.engine) as session:
+                bucket = rate_limit.bucket_for(address)  # an IPv6 client counts by its /64
                 decision = rate_limit.hit(
-                    session, rate_limit.address_hash(address, self.key), self.clock(), self.limit
+                    session, rate_limit.address_hash(bucket, self.key), self.clock(), self.limit
                 )
                 session.commit()
         except SQLAlchemyError:

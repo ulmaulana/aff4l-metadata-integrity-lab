@@ -1,6 +1,9 @@
 """Per-user quotas (PRD section 9).
 
-- Storage: 200 MB (MiB) of container and attachment files owned by the user.
+- Storage: 200 MB (MiB) of container and attachment files owned by the user,
+  plus the `max_bytes` of every signed upload URL issued to the user that has
+  not expired yet (completed or not), because such a URL can still store an
+  object of that size.
 - Runs: 200 runs requested by the user per UTC calendar day.
 - Queue: at most 20 of the user's runs are in the job queue at once. Further
   automated runs wait as `pending` and enter the queue as earlier ones finish,
@@ -20,7 +23,7 @@ from sqlalchemy import func
 from sqlmodel import Session, col, select
 
 from coverage_db.enums import RunStatus
-from coverage_db.models import Container, Run, RunAttachment
+from coverage_db.models import Container, PendingUpload, Run, RunAttachment
 
 MIB = 1024 * 1024
 
@@ -55,6 +58,8 @@ class Usage:
     runs_today: int
     queued_jobs: int
     pending_runs: int
+    reserved_bytes: int = 0
+    """Reserved by signed upload URLs that have not been removed yet."""
 
 
 ACTIVE_STATUSES = (RunStatus.QUEUED, RunStatus.RUNNING)
@@ -75,6 +80,16 @@ def storage_used(session: Session, user_id: int) -> int:
         )
     ).one()
     return int(containers) + int(attachments)
+
+
+def reserved_bytes(session: Session, user_id: int, *, exclude_upload_id: int | None = None) -> int:
+    """The `max_bytes` of the user's pending upload rows (each URL may still store that much)."""
+    statement = select(func.coalesce(func.sum(PendingUpload.max_bytes), 0)).where(
+        PendingUpload.owner_id == user_id
+    )
+    if exclude_upload_id is not None:
+        statement = statement.where(col(PendingUpload.id) != exclude_upload_id)
+    return int(session.exec(statement).one())
 
 
 def runs_today(session: Session, user_id: int, now: dt.datetime) -> int:
@@ -113,6 +128,7 @@ def usage(session: Session, user_id: int, now: dt.datetime) -> Usage:
         runs_today=runs_today(session, user_id, now),
         queued_jobs=active_jobs(session, user_id),
         pending_runs=pending_runs(session, user_id),
+        reserved_bytes=reserved_bytes(session, user_id),
     )
 
 
@@ -135,6 +151,13 @@ def usage_for_users(
             select(RunAttachment.owner_id, func.sum(RunAttachment.size))
             .where(col(RunAttachment.owner_id).in_(ids))
             .group_by(col(RunAttachment.owner_id))
+        ).all()
+    )
+    reserved = dict(
+        session.exec(
+            select(PendingUpload.owner_id, func.sum(PendingUpload.max_bytes))
+            .where(col(PendingUpload.owner_id).in_(ids))
+            .group_by(col(PendingUpload.owner_id))
         ).all()
     )
     today = dict(
@@ -166,15 +189,28 @@ def usage_for_users(
             runs_today=int(today.get(user_id) or 0),
             queued_jobs=active.get(user_id, 0),
             pending_runs=pending.get(user_id, 0),
+            reserved_bytes=int(reserved.get(user_id) or 0),
         )
         for user_id in ids
     }
 
 
 def check_storage(
-    session: Session, user_id: int, additional_bytes: int, limits: QuotaLimits = DEFAULT_QUOTAS
+    session: Session,
+    user_id: int,
+    additional_bytes: int,
+    limits: QuotaLimits = DEFAULT_QUOTAS,
+    *,
+    exclude_upload_id: int | None = None,
 ) -> None:
-    used = storage_used(session, user_id)
+    """Stored bytes plus upload reservations plus `additional_bytes` must fit the quota.
+
+    `exclude_upload_id` leaves out the reservation of the upload being
+    completed, whose bytes are the `additional_bytes`.
+    """
+    used = storage_used(session, user_id) + reserved_bytes(
+        session, user_id, exclude_upload_id=exclude_upload_id
+    )
     if used + additional_bytes > limits.storage_bytes:
         raise QuotaExceeded(
             QuotaKind.STORAGE, limit=limits.storage_bytes, used=used, requested=additional_bytes

@@ -108,6 +108,29 @@ describe("SegmentedControl", () => {
     expect(screen.getByRole<HTMLInputElement>("radio", { name: "SHA-512" }).checked).toBe(true);
     expect(screen.getByRole<HTMLInputElement>("radio", { name: "SHA-256" }).checked).toBe(false);
   });
+
+  it("shows its label above the segments in label gray and is named by it", () => {
+    render(
+      <SegmentedControl
+        label="Signature form"
+        labelVisible
+        options={[
+          { value: "cms", label: "Detached CMS" },
+          { value: "raw", label: "Raw signature" },
+        ]}
+        value="cms"
+        onValueChange={vi.fn()}
+      />,
+    );
+    const group = screen.getByRole("radiogroup", { name: "Signature form" });
+    const label = screen.getByText("Signature form");
+    expect(group.getAttribute("aria-labelledby")).toBe(label.id);
+    expect(group.hasAttribute("aria-label")).toBe(false);
+    expect(label.className).toContain("text-secondary");
+    expect(label.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  });
 });
 
 describe("InputField", () => {
@@ -145,5 +168,13 @@ describe("EngravedDivider", () => {
     expect(divider.getAttribute("aria-hidden")).toBe("true");
     expect(divider.className).toContain("border-t-hairline-dark");
     expect(divider.className).toContain("border-b-hairline-light");
+  });
+
+  it("draws a dark hairline to the left of a light one when vertical", () => {
+    render(<EngravedDivider orientation="vertical" />);
+    const divider = screen.getByTestId("engraved-divider");
+    expect(divider.className).toContain("border-l-hairline-dark");
+    expect(divider.className).toContain("border-r-hairline-light");
+    expect(divider.className).not.toContain("border-t-hairline-dark");
   });
 });

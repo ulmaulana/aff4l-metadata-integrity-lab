@@ -2,8 +2,7 @@
 
 Building the context opens no connection: `coverage_api.main:app` is importable
 without a database (Vercel imports it before the first request). Tests build
-their own context with a schema of their own, a local object store and an
-HTTP transport that answers for GitHub and Google.
+their own context with a schema of their own and a local object store.
 """
 
 import datetime as dt
@@ -20,9 +19,11 @@ from sqlmodel import Session
 
 from coverage_api.cookies import Cookies
 from coverage_api.supabase_storage import SupabaseObjectStore
+from coverage_api.throttle import DEFAULT_AUTH_LIMITS, AuthLimits
 from coverage_core.adapters import registry
 from coverage_core.adapters.base import VerifierAdapter
 from coverage_db.engine import create_db_engine
+from coverage_db.erasure import ledger_hmac_key
 from coverage_db.queue import ProcrastinateDeferrer, RunDeferrer, create_app
 from coverage_db.quotas import DEFAULT_QUOTAS, QuotaLimits
 from coverage_db.settings import ApiSettings, StorageBackend
@@ -73,9 +74,9 @@ class ApiContext:
     deferrer: RunDeferrer
     queue_app_factory: Callable[[], procrastinate.App]
     adapters: Callable[[], Mapping[str, VerifierAdapter]] = registry
-    oauth_transport: httpx.BaseTransport | None = None
     clock: Callable[[], dt.datetime] = utcnow
     rate_limit_per_minute: int = RATE_LIMIT_PER_MINUTE
+    auth_limits: AuthLimits = DEFAULT_AUTH_LIMITS
     quotas: QuotaLimits = field(default_factory=lambda: DEFAULT_QUOTAS)
     rate_limit_key: bytes = field(default_factory=lambda: secrets.token_bytes(32))
 
@@ -95,6 +96,12 @@ class ApiContext:
     @property
     def cookies(self) -> Cookies:
         return Cookies()
+
+    @property
+    def ledger_key(self) -> bytes:
+        """HMAC key of the erasure ledger (coverage_db.erasure), from the internal secret."""
+        secret = self.settings.internal_secret
+        return ledger_hmac_key(secret.get_secret_value() if secret else None)
 
     def now(self) -> dt.datetime:
         return self.clock()

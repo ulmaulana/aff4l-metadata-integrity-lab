@@ -2,8 +2,8 @@
 
 Each line is one JSON object with a timestamp, level, logger, event name and
 the extra fields the caller passed. Callers pass ids, counts, status codes and
-route templates only, never emails, display names, tokens, query strings or
-file contents.
+route templates only, never usernames, display names, passwords, tokens,
+query strings or file contents.
 """
 
 import datetime as dt

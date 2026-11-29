@@ -19,7 +19,7 @@ from coverage_api.views import matrix_out, run_detail_out, run_row_out
 from coverage_core.export import to_csv, to_json
 from coverage_core.spec import HashAlgorithm, SignatureForm
 from coverage_db.containers import get_container_in
-from coverage_db.enums import MutationId, Result, RunStatus
+from coverage_db.enums import MutationId, Result, RunStatus, Verdict
 from coverage_db.models import RunSet
 from coverage_db.runs import (
     RunFilters,
@@ -29,6 +29,7 @@ from coverage_db.runs import (
     list_run_set_runs,
     run_set_matrix,
     run_set_verifiers,
+    run_statuses,
 )
 from coverage_db.sharing import run_set_container_ids
 from coverage_db.storage import ObjectStore
@@ -47,14 +48,17 @@ def run_filters(
     mutation: MutationId | None = None,
     mutation_id: int | None = None,
     status: RunStatus | None = None,
+    baseline_verdict: Verdict | None = None,
 ) -> RunFilters:
-    """Run list filters from the query string (result, verifier, mutation, status)."""
+    """Run list filters from the query string (result, verifier, mutation, status,
+    baseline verdict)."""
     return RunFilters(
         result=result,
         verifier=verifier,
         catalog_id=mutation,
         mutation_id=mutation_id,
         status=status,
+        baseline_verdict=baseline_verdict,
     )
 
 
@@ -66,7 +70,8 @@ def matrix(
 ) -> schemas.MatrixOut:
     profile = profile_of(run_set, hash_algorithm, signature_form)
     built = run_set_matrix(db, run_set, profile)
-    return matrix_out(run_set, built, run_set_verifiers(db, run_set.id))
+    statuses = run_statuses(db, [int(cell.run_id) for cell in built.cells.values() if cell.run_id])
+    return matrix_out(run_set, built, run_set_verifiers(db, run_set.id), statuses)
 
 
 def runs_page(

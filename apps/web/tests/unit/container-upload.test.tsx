@@ -1,8 +1,8 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { CONTAINER_UPLOAD_LIMIT, UploadFailure, type uploadContainer } from "../../src/api/uploads";
 import { ContainerUploadForm } from "../../src/components/containers/ContainerUploadForm";
+import { containerFixture, renderWithProviders } from "./render-with-providers";
 
 type Upload = typeof uploadContainer;
 type UploadOptions = Parameters<Upload>[1];
@@ -14,11 +14,7 @@ function fileOfSize(size: number): File {
 }
 
 function renderForm(upload: Upload) {
-  render(
-    <MemoryRouter>
-      <ContainerUploadForm upload={upload} />
-    </MemoryRouter>,
-  );
+  renderWithProviders(<ContainerUploadForm upload={upload} />);
   return {
     input: screen.getByLabelText("Container file"),
     submit: screen.getByRole("button", { name: "Add container" }),
@@ -81,7 +77,7 @@ describe("ContainerUploadForm", () => {
     expect(screen.getByRole("status").textContent).toContain("Checking the container");
 
     await act(async () => {
-      finish({ id: 7, displayName: "upload-test.aff4", digest: "ab".repeat(32), size: 4096 });
+      finish(containerFixture());
       await Promise.resolve();
     });
     const link = screen.getByRole("link", { name: "upload-test.aff4" });
@@ -98,12 +94,7 @@ describe("ContainerUploadForm", () => {
           "Reading the container failed: the container has more than 2,000 members.",
         ),
       )
-      .mockResolvedValueOnce({
-        id: 8,
-        displayName: "second.aff4",
-        digest: "cd".repeat(32),
-        size: 1,
-      });
+      .mockResolvedValueOnce(containerFixture({ id: 8, display_name: "second.aff4" }));
     const { input, submit } = renderForm(upload);
     choose(input, fileOfSize(2048));
     await act(async () => {

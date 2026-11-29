@@ -25,12 +25,29 @@ with `COVERAGE_DATABASE_URL` pointing at the restored database and the
 Storage settings pointing at the live bucket. A dump taken before a deletion
 was requested holds no record of that request, so every deletion is also
 written to an erasure ledger in Storage (prefix `erasure-ledger/`, one object
-per account holding only a SHA-256 of `provider:subject` and the request
-time). The ledger is not part of the dump and survives the restore; the
-command, and the hourly maintenance, delete every restored account listed in
-it. Ledger entries are removed after 8 days, when no kept dump can still hold
-the account. Never share a dump: it can contain personal data of deleted
-accounts for up to 7 days.
+per account named by an HMAC-SHA256 of the account's immutable identity
+`user:<id>:<created_at>`, with a key derived from `COVERAGE_INTERNAL_SECRET`,
+and holding only the request time). A restored row has the same id and
+creation time, so it matches its entry; a later account that took over a
+freed username, or even a freed id, never does. The ledger is not part of the
+dump and survives the restore; the command, and the hourly maintenance,
+delete every restored account listed in it. Ledger entries are removed after
+8 days, when no kept dump can still hold the account. Never share a dump: it
+can contain personal data of deleted accounts for up to 7 days, and the
+Argon2id hashes of every account's password.
+
+Entries written before migration 0004 (local accounts, ADR 0007) were named
+by `provider:subject` and match no account after it. For the first 8 days
+after the upgrade to 0004, restore only a dump taken after the upgrade:
+an older dump would bring back accounts deleted before it, and the ledger
+could not find them.
+
+**Rotating `COVERAGE_INTERNAL_SECRET`** orphans the ledger entries written
+under the old value: a restore would no longer find those accounts. Rotate it
+only when no account deletion was requested in the last 8 days (the
+`erasure-ledger/` prefix in the bucket is empty), and change the Vault secret
+`coverage_internal_secret` (`deployment.md`, section 3, step 4) and the Vercel
+variable (section 4) in the same step, or the scheduled calls are refused.
 
 ## 2. The nightly backup
 
