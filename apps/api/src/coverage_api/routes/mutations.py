@@ -10,7 +10,7 @@ from fastapi import APIRouter, Query
 
 from coverage_api import schemas
 from coverage_api.errors import COMMON_RESPONSES, ApiError, not_found
-from coverage_api.routes.common import JSON_BODY_LIMIT, adapters_for
+from coverage_api.routes.common import CONTAINER_LIMIT, JSON_BODY_LIMIT, adapters_for
 from coverage_api.security import Context, CurrentPrincipal, DbSession
 from coverage_api.views import (
     diff_line_out,
@@ -98,7 +98,7 @@ def create_mutation(
     )
     now = context.now()
     lock_user(db, owner_id)
-    with unit_of_work(db, context.storage) as files:
+    with unit_of_work(db, context.store) as files:
         mutation = mutate_and_store(
             db,
             files,
@@ -187,8 +187,8 @@ def compare_mutation_members(
     mutation = _owned(db, principal, mutation_id)
     source, mutated = mutation_containers(db, mutation)
     changes = compare_members(
-        read_container(context.storage.read(source.storage_path)),
-        read_container(context.storage.read(mutated.storage_path)),
+        read_container(context.store.get(source.storage_path, max_bytes=CONTAINER_LIMIT)),
+        read_container(context.store.get(mutated.storage_path, max_bytes=CONTAINER_LIMIT)),
     )
     return schemas.MemberComparisonOut(
         mutation_id=mutation.id, members=[member_change_out(change) for change in changes]
@@ -206,8 +206,12 @@ def get_mutation_diff(
     """Line diff of one metadata member between source and mutated container (F9)."""
     mutation = _owned(db, principal, mutation_id)
     source, mutated = mutation_containers(db, mutation)
-    source_container = read_container(context.storage.read(source.storage_path))
-    mutated_container = read_container(context.storage.read(mutated.storage_path))
+    source_container = read_container(
+        context.store.get(source.storage_path, max_bytes=CONTAINER_LIMIT)
+    )
+    mutated_container = read_container(
+        context.store.get(mutated.storage_path, max_bytes=CONTAINER_LIMIT)
+    )
     if member not in source_container and member not in mutated_container:
         raise not_found("Member")
     lines = member_diff(source_container, mutated_container, member)
@@ -231,10 +235,14 @@ def get_mutation_hash_impact(
         mutation_id=mutation.id,
         source=[
             hash_impact_out(item)
-            for item in hash_impact(read_container(context.storage.read(source.storage_path)))
+            for item in hash_impact(
+                read_container(context.store.get(source.storage_path, max_bytes=CONTAINER_LIMIT))
+            )
         ],
         mutated=[
             hash_impact_out(item)
-            for item in hash_impact(read_container(context.storage.read(mutated.storage_path)))
+            for item in hash_impact(
+                read_container(context.store.get(mutated.storage_path, max_bytes=CONTAINER_LIMIT))
+            )
         ],
     )

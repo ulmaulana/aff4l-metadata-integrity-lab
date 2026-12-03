@@ -151,9 +151,7 @@ class ContentTooLargeMiddleware:
 class DatabaseRateLimiter:
     """120 requests per address per minute, counted in PostgreSQL (shared by all instances)."""
 
-    def __init__(
-        self, engine: Engine, key: bytes, limit: int, clock: Callable[[], Any]
-    ) -> None:
+    def __init__(self, engine: Engine, key: bytes, limit: int, clock: Callable[[], Any]) -> None:
         self.engine = engine
         self.key = key
         self.limit = limit

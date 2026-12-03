@@ -15,8 +15,7 @@ from coverage_api.context import ApiContext
 from coverage_db.settings import ApiSettings
 
 PLACEHOLDER_DATABASE = "postgresql+psycopg://openapi@127.0.0.1:5432/openapi"
-PLACEHOLDER_ORIGIN = "https://api.coverage.invalid"
-PLACEHOLDER_WEB_ORIGIN = "https://coverage.invalid"
+PLACEHOLDER_ORIGIN = "https://coverage.invalid"
 
 
 def build_schema() -> dict[str, Any]:
@@ -25,7 +24,6 @@ def build_schema() -> dict[str, Any]:
             database_url=PLACEHOLDER_DATABASE,
             storage_dir=Path(directory),
             public_url=PLACEHOLDER_ORIGIN,
-            web_origin=PLACEHOLDER_WEB_ORIGIN,
         )
         context = ApiContext.from_settings(settings)
         try:

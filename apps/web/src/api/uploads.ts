@@ -176,6 +176,7 @@ function apiStepFailure(step: UploadStep, error: unknown): unknown {
 
 export interface SignedUploadOptions {
   startPath: string;
+  startBody?: unknown;
   completePath: (uploadId: string) => string;
   file: File;
   /** Client-side limit, checked before anything is sent. */
@@ -185,6 +186,11 @@ export interface SignedUploadOptions {
   signal?: AbortSignal;
   storageOrigin?: string;
 }
+
+/** Manual evidence files (PNG, JPEG, plain text): at most 5 MiB. */
+export const EVIDENCE_UPLOAD_LIMIT = 5 * MIB;
+
+export type EvidenceContentType = "image/png" | "image/jpeg" | "text/plain";
 
 /**
  * Runs the three upload steps and returns the api's answer to the last one.
@@ -200,6 +206,7 @@ export async function uploadThroughSignedUrl(options: SignedUploadOptions): Prom
   try {
     const body = await apiFetch(options.startPath, {
       method: "POST",
+      ...(options.startBody === undefined ? {} : { json: options.startBody }),
       ...(signal === undefined ? {} : { signal }),
     });
     ticket = parseUploadTicket(body, options.storageOrigin ?? buildStorageOrigin());
@@ -226,6 +233,44 @@ export async function uploadThroughSignedUrl(options: SignedUploadOptions): Prom
   } catch (error) {
     throw apiStepFailure("check", error);
   }
+}
+
+/** Uploads manual-run evidence through the signed URL and returns the upload id. */
+export async function uploadEvidence(
+  runId: number,
+  file: File,
+  contentType: EvidenceContentType,
+  options: Pick<SignedUploadOptions, "onStep" | "onProgress" | "signal" | "storageOrigin"> = {},
+): Promise<number> {
+  const { onStep, onProgress, signal } = options;
+  if (file.size === 0) throw new UploadFailure("prepare", "The file is empty.");
+  if (file.size > EVIDENCE_UPLOAD_LIMIT) {
+    throw new UploadFailure("prepare", tooLarge(file, EVIDENCE_UPLOAD_LIMIT));
+  }
+
+  onStep?.("prepare");
+  let ticket: UploadTicket;
+  try {
+    const body = await apiFetch(`/api/runs/${String(runId)}/evidence-uploads`, {
+      method: "POST",
+      json: { file_name: file.name, size: file.size, content_type: contentType },
+      ...(signal === undefined ? {} : { signal }),
+    });
+    ticket = parseUploadTicket(body, options.storageOrigin ?? buildStorageOrigin());
+  } catch (error) {
+    throw apiStepFailure("prepare", error);
+  }
+  if (file.size > ticket.maxBytes) {
+    throw new UploadFailure("prepare", tooLarge(file, ticket.maxBytes));
+  }
+  if (ticket.expiresAt <= Date.now()) {
+    throw new UploadFailure("prepare", "The upload link expired before the file was sent.");
+  }
+
+  onStep?.("send");
+  onProgress?.({ sent: 0, total: file.size });
+  await sendFile(ticket, file, onProgress, signal);
+  return Number(ticket.uploadId);
 }
 
 /** What the page shows about a container the api recorded. */
@@ -257,6 +302,7 @@ export async function uploadContainer(
   const body = await uploadThroughSignedUrl({
     ...options,
     startPath: "/api/containers/uploads",
+    startBody: { file_name: file.name, size: file.size },
     completePath: (uploadId) => `/api/containers/uploads/${encodeURIComponent(uploadId)}/complete`,
     file,
     limitBytes: CONTAINER_UPLOAD_LIMIT,

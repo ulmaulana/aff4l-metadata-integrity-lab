@@ -105,7 +105,9 @@ def _manual_run(
     verifier = verifier_of(db, run)
     adapter = context.adapters().get(verifier.key)
     if not isinstance(adapter, ManualAdapter):
-        raise ApiError(409, "run_state", "Recording the result failed: this run is not a manual run.")
+        raise ApiError(
+            409, "run_state", "Recording the result failed: this run is not a manual run."
+        )
     if run.status is not RunStatus.AWAITING_MANUAL:
         raise ApiError(409, "run_state", "This run is not waiting for a manual result.")
     return run, verifier, adapter
@@ -311,5 +313,8 @@ def download_run_attachment(
         raise not_found("Attachment")
     extension = EVIDENCE_EXTENSIONS.get(stored.content_type, "bin")
     return download_ticket(
-        context.store, stored.storage_path, f"run-{run.id}-evidence.{extension}", stored.content_type
+        context.store,
+        stored.storage_path,
+        f"run-{run.id}-evidence.{extension}",
+        stored.content_type,
     )

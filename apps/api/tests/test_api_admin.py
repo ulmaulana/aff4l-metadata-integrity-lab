@@ -18,33 +18,46 @@ def test_queue_status_counts_jobs_and_lists_failures(
     admin_browser: Browser, alice: Browser, cms_bytes: bytes, db: Session
 ) -> None:
     source = alice.upload(cms_bytes)
-    runs = alice.post(
+    first = alice.post(
         "/api/mutations",
         json={
             "source_container_id": source["id"],
             "mutation": "M1",
             "hash_algorithm": "sha256",
             "signature_form": "cms",
-            "verifiers": ["reference", "reference"],
+            "verifiers": ["reference"],
         },
-    ).json()["runs"]
+    ).json()["runs"][0]
+    alice.post(
+        "/api/mutations",
+        json={
+            "source_container_id": source["id"],
+            "mutation": "M2",
+            "hash_algorithm": "sha256",
+            "signature_form": "cms",
+            "verifiers": ["reference"],
+        },
+    )
     db.connection().execute(
         text("UPDATE procrastinate_jobs SET status = 'failed' WHERE args->>'run_id' = :run"),
-        {"run": str(runs[0]["id"])},
+        {"run": str(first["id"])},
     )
     db.commit()
     status = admin_browser.get("/api/admin/queue").json()
     counts = {(item["queue"], item["status"]): item["count"] for item in status["jobs"]}
     assert counts == {("runs", "failed"): 1, ("runs", "todo"): 1}
-    assert status["failures"][0]["run_id"] == runs[0]["id"]
+    assert status["failures"][0]["run_id"] == first["id"]
     assert status["run_statuses"] == {"queued": 2}
     assert status["live_workers"] == 0
 
 
 def test_verifier_health_lists_adapters_and_capability_tables(admin_browser: Browser) -> None:
     health = admin_browser.get("/api/admin/verifiers").json()
+    assert "available" in health["openssl"]
     adapters = {item["key"]: item for item in health["adapters"]}
     assert adapters["reference"]["capability_confirmed"] is True
+    assert adapters["reference"]["runs_in_service"] is True
+    assert adapters["aff4-forensic"]["runs_in_service"] is False
     assert adapters["fixture-manual"]["mode"] == "manual"
     tables = {item["verifier"]: item for item in health["capability_tables"]}
     assert tables["reference"]["has_adapter"] is True

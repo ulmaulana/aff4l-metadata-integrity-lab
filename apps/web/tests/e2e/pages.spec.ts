@@ -24,6 +24,7 @@ const pageShells: PageShell[] = [
   { path: "/admin", heading: "Admin" },
   { path: "/share#AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_", heading: "Shared run set" },
   { path: "/sign-in", heading: "Sign in", link: "Sign in" },
+  { path: "/register", heading: "Create account", link: "Create account" },
 ];
 
 /** Collects console errors (CSP violations among them), page errors and requests to other origins. */
@@ -48,9 +49,36 @@ async function expectNoHorizontalScroll(page: Page) {
   expect(overflow).toBe(0);
 }
 
+/** Stands in for the api under `vite preview` so shell tests see zero console errors. */
+async function stubSignedOutApi(page: Page) {
+  await page.route("**/api/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/me") {
+      await route.fulfill({ json: { signed_in: false, user: null } });
+      return;
+    }
+    if (path === "/api/auth/providers") {
+      await route.fulfill({ json: { providers: [] } });
+      return;
+    }
+    if (path === "/api/verifiers") {
+      await route.fulfill({ json: { verifiers: [] } });
+      return;
+    }
+    if (path === "/api/catalog") {
+      await route.fulfill({
+        json: { profile: { hash_algorithm: "sha256", signature_form: "cms" }, entries: [] },
+      });
+      return;
+    }
+    await route.fulfill({ json: { items: [], total: 0, limit: 50, offset: 0 } });
+  });
+}
+
 for (const shell of pageShells) {
   test(`${shell.path} page shell`, async ({ page, baseURL }) => {
     const problems = watchProblems(page, baseURL);
+    await stubSignedOutApi(page);
 
     if (shell.link === undefined) {
       await page.goto(shell.path);
@@ -68,7 +96,6 @@ for (const shell of pageShells) {
     await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
     await expect(page).toHaveTitle(`${shell.heading} · ${PRODUCT}`);
     await expect(page.getByRole("navigation", { name: "Main" })).toBeVisible();
-    await expect(page.getByRole("radiogroup", { name: "Hash algorithm" })).toBeVisible();
 
     // Self-hosted fonts load from this origin under the strict CSP.
     const fonts = await page.evaluate(async () => {
@@ -81,14 +108,15 @@ for (const shell of pageShells) {
     await expectNoHorizontalScroll(page);
     await page.setViewportSize({ width: 360, height: 800 });
     await expect(heading).toBeVisible();
-    await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link")).toHaveCount(5);
+    await expect(page.getByRole("button", { name: "Menu" })).toBeVisible();
     await expectNoHorizontalScroll(page);
 
     expect(problems).toEqual([]);
   });
 }
 
-test("the app bar works from the keyboard", async ({ page }) => {
+test("the sidebar works from the keyboard", async ({ page }) => {
+  await stubSignedOutApi(page);
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
 
@@ -100,26 +128,20 @@ test("the app bar works from the keyboard", async ({ page }) => {
   await page.keyboard.press("Tab");
   await expect(page.getByRole("link", { name: PRODUCT })).toBeFocused();
 
+  // The Menu button exists only below 1024px, so the next stop is the first workflow page.
   const main = page.getByRole("navigation", { name: "Main" });
-  for (const name of ["Containers", "Mutations", "Runs", "Coverage", "Diff"]) {
+  for (const [index, name] of ["Containers", "Mutations", "Runs", "Coverage", "Diff"].entries()) {
     await page.keyboard.press("Tab");
     const link = main.getByRole("link", { name, exact: true });
     await expect(link).toBeFocused();
+    await expect(link).toHaveText(`${String(index + 1)}${name}`);
     const outline = await link.evaluate((element) => {
       const style = getComputedStyle(element);
       return `${style.outlineStyle} ${style.outlineWidth}`;
     });
     expect(outline).toBe("solid 2px");
+    expect((await link.boundingBox())?.height).toBeGreaterThanOrEqual(44);
   }
-
-  await page.keyboard.press("Tab");
-  const sha256 = page.getByRole("radio", { name: "SHA-256" });
-  await expect(sha256).toBeFocused();
-  await page.keyboard.press("ArrowRight");
-  const sha512 = page.getByRole("radio", { name: "SHA-512" });
-  await expect(sha512).toBeFocused();
-  await expect(sha512).toBeChecked();
-  await expect(page).toHaveURL(/\?hash=sha512$/);
 
   await page.keyboard.press("Tab");
   const bar = page.getByRole("banner");
@@ -129,10 +151,77 @@ test("the app bar works from the keyboard", async ({ page }) => {
   await expect(signIn).toBeFocused();
 
   await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(/\/sign-in\?hash=sha512$/);
+  await expect(page).toHaveURL(/\/sign-in\?hash=sha256$/);
   await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
   await expect(page.getByRole("main")).toBeFocused();
-  await expect(page.getByRole("radio", { name: "SHA-512" })).toBeChecked();
+});
+
+test("the sidebar is 248px wide on the left, and the content starts after it", async ({ page }) => {
+  await stubSignedOutApi(page);
+  await page.goto("/method");
+  const sidebar = page.getByRole("banner");
+  const box = await sidebar.boundingBox();
+  expect(box).toMatchObject({ x: 0, y: 0, width: 248 });
+  const content = await page.getByRole("main").boundingBox();
+  expect(content?.x).toBeGreaterThanOrEqual(248);
+  await expect(page.getByRole("button", { name: "Menu" })).toBeHidden();
+  await expect(sidebar.getByRole("radiogroup")).toHaveCount(0);
+});
+
+test("the hash algorithm is chosen in the page header and follows the reader", async ({ page }) => {
+  await stubSignedOutApi(page);
+  await page.goto("/mutations");
+  const group = page.getByRole("main").getByRole("radiogroup", { name: "Hash algorithm" });
+  await expect(group).toBeVisible();
+  await expect(page.getByRole("main").getByText("Hash algorithm", { exact: true })).toBeVisible();
+  const sha256 = group.getByRole("radio", { name: "SHA-256" });
+  await sha256.focus();
+  await page.keyboard.press("ArrowRight");
+  const sha512 = group.getByRole("radio", { name: "SHA-512" });
+  await expect(sha512).toBeFocused();
+  await expect(sha512).toBeChecked();
+  await expect(page).toHaveURL(/\/mutations\?hash=sha512$/);
+
+  await page.getByRole("banner").getByRole("link", { name: "Diff", exact: true }).click();
+  await expect(page).toHaveURL(/\/diff\?hash=sha512$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Metadata diff" })).toBeVisible();
+});
+
+test("below 1024px a menu bar opens the navigation as a drawer that pushes the content down", async ({
+  page,
+}) => {
+  await stubSignedOutApi(page);
+  await page.setViewportSize({ width: 800, height: 900 });
+  await page.goto("/method");
+  const bar = page.getByRole("banner");
+  const width = await page.evaluate(() => document.documentElement.clientWidth);
+  expect((await bar.boundingBox())?.width).toBe(width);
+  const menu = bar.getByRole("button", { name: "Menu" });
+  await expect(menu).toBeVisible();
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("navigation", { name: "Main" })).toBeHidden();
+  const heading = page.getByRole("heading", { level: 1, name: "Method" });
+  const closedTop = (await heading.boundingBox())?.y ?? 0;
+
+  await menu.click();
+  await expect(menu).toHaveAttribute("aria-expanded", "true");
+  const nav = page.getByRole("navigation", { name: "Main" });
+  await expect(nav.getByRole("link")).toHaveText([
+    "1Containers",
+    "2Mutations",
+    "3Runs",
+    "4Coverage",
+    "5Diff",
+  ]);
+  await expect(
+    page.getByRole("navigation", { name: "Account and method" }).getByRole("link"),
+  ).toHaveText(["Method", "Sign in", "Create account"]);
+  await expect.poll(async () => (await heading.boundingBox())?.y ?? 0).toBeGreaterThan(closedTop);
+
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
+  await expect(menu).toBeFocused();
+  await expect(nav).toBeHidden();
 });
 
 test("the skip link moves focus to the content", async ({ page }) => {
@@ -191,14 +280,18 @@ test("state changes take 120 ms and are instant with reduced motion", async ({ b
 test("a share link keeps its token in the fragment and off the page", async ({ page }) => {
   const token = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_";
   const requested: string[] = [];
+  await stubSignedOutApi(page);
   page.on("request", (request) => requested.push(request.url()));
   await page.goto(`/share#${token}`);
   await expect(page.getByRole("heading", { level: 1, name: "Shared run set" })).toBeVisible();
   await expect(page).toHaveURL(new RegExp(`/share\\?hash=sha256#${token}$`));
-  await expect(page.getByText("No shared results to show.")).toBeVisible();
   expect(await page.locator("body").innerText()).not.toContain(token);
-  // Browsers never send the fragment: no request URL carries the token.
-  expect(requested.filter((url) => url.includes(token))).toEqual([]);
+  // Browsers never send the fragment on page/asset requests; only the API query receives it.
+  expect(
+    requested.filter(
+      (url) => url.includes(token) && !new URL(url).pathname.startsWith("/api/shared/"),
+    ),
+  ).toEqual([]);
 });
 
 test("every response carries the headers from security-headers.mjs", async ({ request }) => {
@@ -215,7 +308,8 @@ test("every response carries the headers from security-headers.mjs", async ({ re
 });
 test("the checked segment stays visible in forced colors", async ({ browser }) => {
   const page = await browser.newPage({ forcedColors: "active" });
-  await page.goto("/");
+  await stubSignedOutApi(page);
+  await page.goto("/mutations");
   const group = page.getByRole("radiogroup", { name: "Hash algorithm" });
   const styleOf = (name: string) =>
     group.getByText(name, { exact: true }).evaluate((label) => {

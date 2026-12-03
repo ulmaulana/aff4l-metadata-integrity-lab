@@ -3,18 +3,35 @@ import os
 from collections.abc import Callable
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import Engine, text
 from sqlmodel import Session, select
 
 from coverage_core.adapters import ReferenceAdapter
 from coverage_core.mutations import MutationId
 from coverage_core.profile import Profile
 from coverage_core.spec import HashAlgorithm, SignatureForm
-from coverage_db import accounts, admin, maintenance, operations, rate_limit, sharing, uploads
+from coverage_db import (
+    accounts,
+    admin,
+    erasure,
+    maintenance,
+    operations,
+    rate_limit,
+    sharing,
+    uploads,
+)
 from coverage_db.audit import list_events, record_event
 from coverage_db.containers import add_container
 from coverage_db.enums import AuditAction, ContainerOrigin, RunStatus, UploadPurpose
-from coverage_db.models import AuditEvent, Container, RateLimitWindow, Run, User
+from coverage_db.models import (
+    AuditEvent,
+    Container,
+    RateLimitWindow,
+    Run,
+    RunSet,
+    User,
+    UserSession,
+)
 from coverage_db.queue import RunDeferrer
 from coverage_db.quotas import QuotaLimits
 from coverage_db.storage import FileKind, LocalObjectStore, new_key, unit_of_work
@@ -287,3 +304,72 @@ def test_queue_status_and_account_usage_for_the_admin(
     page = admin.list_accounts(db, NOW)
     assert page.total == 1
     assert page.items[0].usage.runs_today == 2
+
+
+def test_reset_database_clears_all_rows_queue_objects_and_ledger(
+    engine: Engine,
+    db: Session,
+    store: LocalObjectStore,
+    deferrer: RunDeferrer,
+    make_user: Callable[[str], User],
+    cms_bytes: bytes,
+) -> None:
+    owner = make_user("70")
+    accounts.create_session(db, owner.id, NOW)
+    run_set_for(db, store, deferrer, owner, cms_bytes)
+    record_event(db, AuditAction.SIGN_IN, actor_id=owner.id, now=NOW)
+    erasure.record_erasure(store, owner.provider, owner.subject, NOW)
+    db.commit()
+
+    report = maintenance.reset_database(engine, store)
+
+    assert report.tables_cleared == len(maintenance.APPLICATION_TABLES) + len(
+        maintenance.QUEUE_TABLES
+    )
+    assert report.objects_removed == 3
+    assert report.ledger_entries_removed == 1
+    assert report.kept_users is False
+    assert db.exec(select(User)).all() == []
+    assert db.exec(select(UserSession)).all() == []
+    assert db.exec(select(Container)).all() == []
+    assert db.exec(select(RunSet)).all() == []
+    assert db.exec(select(Run)).all() == []
+    assert db.exec(select(AuditEvent)).all() == []
+    assert (
+        db.connection().execute(text("SELECT count(*) FROM procrastinate_jobs")).scalar_one() == 0
+    )
+    assert db.connection().execute(text("SELECT count(*) FROM alembic_version")).scalar_one() == 1
+    assert list(store.list_objects()) == []
+    assert list(store.list_ledger()) == []
+
+
+def test_reset_database_keep_users_preserves_accounts_sessions_and_ledger(
+    engine: Engine,
+    db: Session,
+    store: LocalObjectStore,
+    deferrer: RunDeferrer,
+    make_user: Callable[[str], User],
+    cms_bytes: bytes,
+) -> None:
+    owner = make_user("71")
+    live = accounts.create_session(db, owner.id, NOW)
+    run_set_for(db, store, deferrer, owner, cms_bytes)
+    erasure.record_erasure(store, owner.provider, "other-deleted-subject", NOW)
+    db.commit()
+
+    report = maintenance.reset_database(engine, store, keep_users=True)
+
+    assert report.tables_cleared == len(maintenance.LAB_DATA_TABLES) + len(maintenance.QUEUE_TABLES)
+    assert report.objects_removed == 3
+    assert report.ledger_entries_removed == 0
+    assert report.kept_users is True
+    assert [u.id for u in db.exec(select(User)).all()] == [owner.id]
+    assert accounts.resolve_session(db, live.token, NOW) is not None
+    assert db.exec(select(Container)).all() == []
+    assert db.exec(select(RunSet)).all() == []
+    assert db.exec(select(Run)).all() == []
+    assert (
+        db.connection().execute(text("SELECT count(*) FROM procrastinate_jobs")).scalar_one() == 0
+    )
+    assert list(store.list_objects()) == []
+    assert len(list(store.list_ledger())) == 1

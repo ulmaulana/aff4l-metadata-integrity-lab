@@ -125,6 +125,79 @@ def get_user(session: Session, user_id: int) -> User | None:
     return session.exec(select(User).where(User.id == user_id)).first()
 
 
+def get_user_by_username(session: Session, username: str) -> User | None:
+    return session.exec(select(User).where(col(User.username) == username)).first()
+
+
+def create_local_user(
+    session: Session,
+    *,
+    username: str,
+    display_name: str,
+    password_hash: str,
+    role: Role,
+    now: dt.datetime,
+) -> User | None:
+    """Insert a local username/password account, or return None if the username is taken."""
+    statement = (
+        pg_insert(User)
+        .values(
+            provider=OAuthProvider.LOCAL,
+            subject=username,
+            username=username,
+            password_hash=password_hash,
+            password_changed_at=now,
+            display_name=display_name[:MAX_DISPLAY_NAME],
+            email=None,
+            role=role,
+            created_at=now,
+        )
+        .on_conflict_do_nothing(index_elements=["username"])
+        .returning(col(User.id))
+    )
+    user_id = session.exec(statement).scalar_one_or_none()
+    if user_id is None:
+        return None
+    return session.get(User, user_id, populate_existing=True)
+
+
+def upgrade_password_hash(session: Session, user_id: int, password_hash: str) -> None:
+    """Upgrade a stored Argon2id hash after a successful sign-in without ending sessions."""
+    session.exec(update(User).where(col(User.id) == user_id).values(password_hash=password_hash))
+
+
+def set_user_password(
+    session: Session,
+    user_id: int,
+    password_hash: str,
+    now: dt.datetime,
+    *,
+    keep_session_id: int | None = None,
+) -> int:
+    """Update a user's password hash and revoke every other session; returns sessions ended."""
+    session.exec(
+        update(User)
+        .where(col(User.id) == user_id)
+        .values(password_hash=password_hash, password_changed_at=now)
+    )
+    query = delete(UserSession).where(col(UserSession.user_id) == user_id)
+    if keep_session_id is not None:
+        query = query.where(col(UserSession.id) != keep_session_id)
+    result = session.exec(query)
+    return int(result.rowcount or 0)
+
+
+def set_user_admin(session: Session, username: str, *, is_admin: bool) -> User | None:
+    """Grant or revoke the admin role for a local account by username."""
+    user = get_user_by_username(session, username)
+    if user is None or user.deleted_at is not None:
+        return None
+    user.role = Role.ADMIN if is_admin else Role.USER
+    session.add(user)
+    session.flush()
+    return user
+
+
 def lock_user(session: Session, user_id: int) -> User | None:
     """Lock the account row for the rest of the transaction (serializes quota checks)."""
     return session.exec(select(User).where(User.id == user_id).with_for_update()).first()
@@ -288,7 +361,7 @@ def export_account(session: Session, user_id: int) -> dict[str, Any]:
         .order_by(col(Run.id))
     ).all()
     return {
-        "account": _row(user),
+        "account": _row(user, frozenset({"password_hash"})),
         "sessions": [_row(item, frozenset({"token_hash", "csrf_token"})) for item in sessions],
         "containers": owned(Container),
         "mutations": owned(Mutation),

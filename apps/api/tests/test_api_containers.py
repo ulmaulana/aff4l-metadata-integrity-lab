@@ -7,16 +7,29 @@ from cryptography.hazmat.primitives import serialization
 
 from coverage_api.testing import Browser
 from coverage_core.digests import container_digest
+from coverage_core.limits import DEFAULT_LIMITS
 from coverage_core.pki import KeyType, generate_test_chain
 from coverage_core.verifier import VerificationPolicy, verify
 from coverage_core.zipio import read_container
-from coverage_db.storage import Storage
+from coverage_db.storage import LocalObjectStore
 
 pytestmark = pytest.mark.postgres
 
 
+def _attempt_upload(alice: Browser, name: str, data: bytes) -> tuple[int, dict[str, object]]:
+    ticket = alice.post("/api/containers/uploads", json={"file_name": name, "size": len(data)})
+    if ticket.status_code != 201:
+        return ticket.status_code, ticket.json()
+    info = ticket.json()
+    sent = alice.put(info["upload_url"], content=data, headers=info["headers"])
+    if sent.status_code != 200:
+        return sent.status_code, sent.json()
+    completed = alice.post(f"/api/containers/uploads/{info['upload_id']}/complete")
+    return completed.status_code, completed.json()
+
+
 def test_upload_stores_the_container_privately_for_14_days(
-    alice: Browser, cms_bytes: bytes, storage: Storage
+    alice: Browser, cms_bytes: bytes, store: LocalObjectStore
 ) -> None:
     body = alice.upload(cms_bytes, name="../../evil/../fixture.aff4l")
     assert body["origin"] == "uploaded"
@@ -25,10 +38,10 @@ def test_upload_stores_the_container_privately_for_14_days(
     assert body["display_name"] == "fixture.aff4l"
     created = dt.datetime.fromisoformat(body["created_at"])
     assert dt.datetime.fromisoformat(body["expires_at"]) == created + dt.timedelta(days=14)
-    stored = list(storage.iter_files())
+    stored = list(store.list_objects())
     assert len(stored) == 1
-    assert "evil" not in stored[0].relative_path
-    download = alice.get(f"/api/containers/{body['id']}/download")
+    assert "evil" not in stored[0].key
+    download = alice.download(f"/api/containers/{body['id']}/download")
     assert download.content == cms_bytes
     assert download.headers["content-type"] == "application/zip"
     assert "fixture" not in download.headers["content-disposition"]
@@ -36,22 +49,22 @@ def test_upload_stores_the_container_privately_for_14_days(
 
 @pytest.mark.parametrize("name", ["container.exe", "container", "image.E01"])
 def test_upload_needs_a_container_file_name(alice: Browser, cms_bytes: bytes, name: str) -> None:
-    response = alice.post(
-        "/api/containers/upload", files={"file": (name, cms_bytes, "application/zip")}
-    )
-    assert response.status_code == 422
-    assert response.json()["error"]["code"] == "unsupported_file_type"
+    status, body = _attempt_upload(alice, name, cms_bytes)
+    assert status == 422
+    assert body["error"]["code"] == "unsupported_file_type"  # type: ignore[index]
 
 
-def test_upload_that_is_not_a_zip_names_the_failed_step(alice: Browser) -> None:
-    response = alice.post(
-        "/api/containers/upload", files={"file": ("x.zip", b"plain text", "application/zip")}
-    )
-    assert response.status_code == 422
-    error = response.json()["error"]
+def test_upload_that_is_not_a_zip_names_the_failed_step(
+    alice: Browser, store: LocalObjectStore
+) -> None:
+    status, body = _attempt_upload(alice, "x.zip", b"plain text")
+    assert status == 422
+    error = body["error"]
+    assert isinstance(error, dict)
     assert error["code"] == "container_rejected"
     assert error["details"] == {"reason": "not_zip"}
-    assert error["message"].startswith("Reading the container failed")
+    assert str(error["message"]).startswith("Reading the container failed")
+    assert list(store.list_objects()) == []
 
 
 def test_upload_above_the_member_limit_is_rejected(alice: Browser) -> None:
@@ -59,43 +72,35 @@ def test_upload_above_the_member_limit_is_rejected(alice: Browser) -> None:
     with zipfile.ZipFile(buffer, "w") as archive:
         for index in range(2001):
             archive.writestr(f"m{index}", b"")
-    response = alice.post(
-        "/api/containers/upload",
-        files={"file": ("many.zip", buffer.getvalue(), "application/zip")},
-    )
-    assert response.status_code == 422
-    assert response.json()["error"]["details"] == {"reason": "too_many_members"}
+    status, body = _attempt_upload(alice, "many.zip", buffer.getvalue())
+    assert status == 422
+    assert body["error"]["details"] == {"reason": "too_many_members"}  # type: ignore[index]
 
 
 def test_upload_above_25_mb_is_refused(alice: Browser) -> None:
     response = alice.post(
-        "/api/containers/upload",
-        files={"file": ("big.zip", b"\0" * (25 * 1024 * 1024 + 1), "application/zip")},
+        "/api/containers/uploads",
+        json={"file_name": "big.zip", "size": 25 * 1024 * 1024 + 1},
     )
     assert response.status_code == 413
     assert response.json()["error"]["code"] == "upload_too_large"
 
 
 def test_request_bodies_above_the_route_limit_are_refused(alice: Browser) -> None:
-    response = alice.post(
-        "/api/containers/upload",
-        files={"file": ("huge.zip", b"\0" * (27 * 1024 * 1024), "application/zip")},
-    )
-    assert response.status_code == 413
-    assert response.json()["error"]["code"] == "request_too_large"
     json_body = alice.post(
         "/api/mutations",
         content=b'{"x": "' + b"a" * (1024 * 1024 + 10) + b'"}',
         headers={"Content-Type": "application/json"},
     )
     assert json_body.status_code == 413
+    assert json_body.json()["error"]["code"] == "request_too_large"
 
 
 @pytest.mark.parametrize(
     ("signature", "expected"), [("cms", "cms"), ("raw", "raw"), ("none", None)]
 )
 def test_builder_makes_a_container_the_reference_verifier_accepts(
-    alice: Browser, storage: Storage, signature: str, expected: str | None
+    alice: Browser, signature: str, expected: str | None
 ) -> None:
     response = alice.post(
         "/api/containers/build",
@@ -107,7 +112,7 @@ def test_builder_makes_a_container_the_reference_verifier_accepts(
     assert body["expires_at"] is None
     assert body["signature_form"] == expected
     assert body["build_summary"]["hash_algorithms"] == ["sha256", "sha512"]
-    data = alice.get(f"/api/containers/{body['id']}/download").content
+    data = alice.download(f"/api/containers/{body['id']}/download").content
     assert verify(read_container(data), VerificationPolicy()).valid
 
 
@@ -138,7 +143,7 @@ def test_builder_takes_uploaded_files_and_options(alice: Browser) -> None:
 
 
 def test_builder_signs_with_an_uploaded_chain_and_key_without_storing_the_key(
-    alice: Browser, storage: Storage
+    alice: Browser, store: LocalObjectStore
 ) -> None:
     material = generate_test_chain(
         KeyType.ECDSA_P256, "API fixture", dt.datetime.now(dt.UTC) - dt.timedelta(days=1)
@@ -158,8 +163,8 @@ def test_builder_signs_with_an_uploaded_chain_and_key_without_storing_the_key(
     )
     assert response.status_code == 201, response.text
     assert response.json()["build_summary"]["signer_generated"] is False
-    for stored in storage.iter_files():
-        content = storage.read(stored.relative_path)
+    for stored in store.list_objects():
+        content = store.get(stored.key, max_bytes=DEFAULT_LIMITS.max_container_bytes)
         assert key_pem not in content
         assert b"PRIVATE KEY" not in content
     exported = alice.get("/api/account/export").text
@@ -255,13 +260,12 @@ def test_storage_quota_is_reported_in_plain_words(
     context: ApiContext = alice.client.app.state.context  # type: ignore[attr-defined]
     monkeypatch.setattr(context, "quotas", QuotaLimits(storage_bytes=len(cms_bytes) + 100))
     alice.upload(cms_bytes)
-    response = alice.post(
-        "/api/containers/upload", files={"file": ("x.aff4l", cms_bytes, "application/zip")}
-    )
-    assert response.status_code == 409
-    error = response.json()["error"]
+    status, body = _attempt_upload(alice, "x.aff4l", cms_bytes)
+    assert status == 409
+    error = body["error"]
+    assert isinstance(error, dict)
     assert error["code"] == "quota_exceeded"
     assert error["details"]["kind"] == "storage"
-    assert error["message"].startswith("Storage quota reached")
+    assert str(error["message"]).startswith("Storage quota reached")
     usage = alice.get("/api/account").json()["usage"]
     assert usage["storage_bytes"] == len(cms_bytes)

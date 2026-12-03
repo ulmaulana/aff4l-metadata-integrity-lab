@@ -1,0 +1,118 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: coverage
+      POSTGRES_PASSWORD: coverage
+      POSTGRES_DB: coverage
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/docker/init-db.sql:/docker-entrypoint-initdb.d/01-init-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U coverage -d coverage"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    build:
+      context: .
+      dockerfile: infra/docker/api.Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      COVERAGE_DATABASE_URL: postgresql+psycopg://coverage:coverage@db:5432/coverage
+      COVERAGE_ADMIN_DATABASE_URL: postgresql+psycopg://coverage:coverage@db:5432/coverage
+      COVERAGE_TEST_DATABASE_URL: postgresql+psycopg://coverage:coverage@db:5432/coverage_test
+      COVERAGE_STORAGE_BACKEND: local
+      COVERAGE_STORAGE_DIR: /data/storage
+      COVERAGE_PUBLIC_URL: http://localhost:4173
+      COVERAGE_INTERNAL_SECRET: local-docker-internal-secret
+    volumes:
+      - storage:/data/storage
+    command:
+      - sh
+      - -c
+      - alembic upgrade head && python -m coverage_api.manage seed-demo
+
+  api:
+    build:
+      context: .
+      dockerfile: infra/docker/api.Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      COVERAGE_DATABASE_URL: postgresql+psycopg://coverage:coverage@db:5432/coverage
+      COVERAGE_ADMIN_DATABASE_URL: postgresql+psycopg://coverage:coverage@db:5432/coverage
+      COVERAGE_TEST_DATABASE_URL: postgresql+psycopg://coverage:coverage@db:5432/coverage_test
+      COVERAGE_STORAGE_BACKEND: local
+      COVERAGE_STORAGE_DIR: /data/storage
+      COVERAGE_PUBLIC_URL: http://localhost:4173
+      COVERAGE_INTERNAL_SECRET: local-docker-internal-secret
+    ports:
+      - "8000:8000"
+    volumes:
+      - storage:/data/storage
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  worker:
+    build:
+      context: .
+      dockerfile: infra/docker/api.Dockerfile
+    depends_on:
+      api:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      COVERAGE_DATABASE_URL: postgresql+psycopg://coverage:coverage@db:5432/coverage
+      COVERAGE_ADMIN_DATABASE_URL: postgresql+psycopg://coverage:coverage@db:5432/coverage
+      COVERAGE_TEST_DATABASE_URL: postgresql+psycopg://coverage:coverage@db:5432/coverage_test
+      COVERAGE_STORAGE_BACKEND: local
+      COVERAGE_STORAGE_DIR: /data/storage
+      COVERAGE_PUBLIC_URL: http://localhost:4173
+      COVERAGE_INTERNAL_SECRET: local-docker-internal-secret
+    volumes:
+      - storage:/data/storage
+    command: ["python", "-m", "coverage_api.manage", "process-loop"]
+
+  web:
+    build:
+      context: .
+      dockerfile: infra/docker/web.Dockerfile
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      VITE_API_PROXY_TARGET: http://api:8000
+      VITE_COVERAGE_STORAGE_ORIGIN: ""
+    ports:
+      - "4173:4173"
+    volumes:
+      - ./apps/web/src:/app/apps/web/src
+      - ./apps/web/index.html:/app/apps/web/index.html
+      - ./docs/DESIGN.md:/app/docs/DESIGN.md:ro
+
+volumes:
+  pgdata:
+  storage:

@@ -222,6 +222,7 @@ describe("CoverageMatrix", () => {
         .map((item) => item.textContent),
     ).toEqual([
       "Manually recorded",
+      "Imported from a manifest",
       "Capability unconfirmed",
       "Not counted: the baseline is not Valid",
     ]);

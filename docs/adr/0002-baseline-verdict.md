@@ -25,6 +25,6 @@ other runs count.
 ## Consequences
 
 - This is the one documented exception to "every run ends in exactly one
-  result" (PRD section 5, CLAUDE.md domain rules).
+  result" (PRD section 5).
 - Exports carry both a `result` and a `baseline_verdict` column; exactly one
   of them is set for any run.

@@ -5,7 +5,7 @@ packages:
 # Supply-chain guard: only resolve versions published at least 7 days ago.
 minimumReleaseAge: 10080
 
-# Approved exact pins (CLAUDE.md, 2026-11-27) that are younger than 7 days,
+# Approved exact pins (2026-11-27) that are younger than 7 days,
 # plus the lockstep packages each of them pins exactly. Only these exact
 # versions bypass the age check; every other package still has to be 7 days old.
 minimumReleaseAgeExclude:

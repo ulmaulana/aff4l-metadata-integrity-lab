@@ -7,8 +7,8 @@ signature verification coverage on the metadata of AFF4-L v1.0 Alpha evidence
 containers).
 
 Status: approved scope. Last updated 2026-11-27. This file lives at
-`docs/PRD.md`. Companion files: `CLAUDE.md` at the repository root (how to
-work in the repository) and `docs/DESIGN.md` (how the interface looks).
+`docs/PRD.md`. Companion files: `README.md` at the repository root (repository
+layout and setup) and `docs/DESIGN.md` (how the interface looks).
 
 ## 1. Summary
 
@@ -277,7 +277,7 @@ CLI (Linux, CI)  -- aff4-forensic harness runs --> manifests imported by the own
 - Monorepo: `apps/web`, `apps/api`, `apps/cli`, `packages/core`,
   `packages/db`, `packages/api-types`, `tools/aff4-forensic-harness`,
   `infra`, `docs`. There is no separate worker app: queue processing is part
-  of the api (ADR 0006). Layout rules are in `CLAUDE.md`.
+  of the api (ADR 0006). See `README.md` for the repository layout.
 - Stateful parts: Supabase PostgreSQL (rows, sessions, the Procrastinate
   queue) and the Supabase Storage bucket (container files, manual-run
   evidence). The function itself keeps nothing between invocations.

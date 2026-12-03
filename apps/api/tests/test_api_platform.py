@@ -4,6 +4,7 @@ import json
 import logging
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -13,28 +14,17 @@ from coverage_api import openapi
 from coverage_api.app import create_app
 from coverage_api.context import ApiContext
 from coverage_api.logs import JsonFormatter
-from coverage_api.middleware import RateLimiter
-from coverage_api.testing import API_ORIGIN, WEB_ORIGIN, Browser
+from coverage_api.middleware import client_address
+from coverage_api.testing import PUBLIC_URL, Browser
 
 
-class FakeTime:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
-def test_rate_limiter_allows_the_limit_then_waits_for_the_next_window() -> None:
-    time = FakeTime()
-    limiter = RateLimiter(3, clock=time)
-    assert [limiter.hit("10.0.0.1") for _ in range(3)] == [None, None, None]
-    retry = limiter.hit("10.0.0.1")
-    assert retry is not None
-    assert 1 <= retry <= 60
-    assert limiter.hit("10.0.0.2") is None  # another address has its own window
-    time.now += 61
-    assert limiter.hit("10.0.0.1") is None
+def test_client_address_honours_trusted_header_only_when_configured() -> None:
+    scope: dict[str, Any] = {
+        "client": ("127.0.0.1", 12345),
+        "headers": [(b"x-real-ip", b"203.0.113.9, 10.0.0.1")],
+    }
+    assert client_address(scope, None) == "127.0.0.1"
+    assert client_address(scope, "x-real-ip") == "203.0.113.9"
 
 
 def test_json_log_lines_carry_extra_fields_only() -> None:
@@ -55,9 +45,10 @@ def test_openapi_has_stable_unique_operation_ids_and_typed_responses() -> None:
         for method, operation in item.items()
     ]
     ids = [operation["operationId"] for _, _, operation in operations]
-    assert len(ids) == len(set(ids)) == 65
+    assert len(ids) == len(set(ids)) == 77
     assert all(re.fullmatch(r"[a-z][A-Za-z]+", value) for value in ids)
     assert all(path.startswith("/api/") for _, path, _ in operations)
+    assert all(not path.startswith("/api/storage/local/") for _, path, _ in operations)
     for method, path, operation in operations:
         success = next(
             code for code in operation["responses"] if code.startswith("2") or code == "302"
@@ -88,18 +79,18 @@ def test_health_reports_the_database(anonymous: Browser) -> None:
     assert response.status_code == 200
     assert response.json()["database"] == "reachable"
     assert len(response.headers["x-request-id"]) == 32
-    assert "content-security-policy" not in response.headers  # Caddy sets the headers
+    assert "content-security-policy" not in response.headers  # Vercel web headers set CSP
 
 
 @pytest.mark.postgres
 def test_rate_limit_is_120_per_minute_per_address(context: ApiContext) -> None:
     context.rate_limit_per_minute = 120
     app: FastAPI = create_app(context)
-    with TestClient(app, base_url=API_ORIGIN) as client:
+    with TestClient(app, base_url=PUBLIC_URL) as client:
         statuses = [client.get("/api/catalog").status_code for _ in range(121)]
     assert statuses[:120] == [200] * 120
     assert statuses[120] == 429
-    with TestClient(app, base_url=API_ORIGIN) as client:
+    with TestClient(app, base_url=PUBLIC_URL) as client:
         limited = client.get("/api/catalog")
     assert limited.json()["error"]["code"] == "rate_limited"
     assert int(limited.headers["retry-after"]) >= 1
@@ -137,7 +128,7 @@ def test_unknown_routes_and_methods_use_the_error_shape(anonymous: Browser) -> N
     missing = anonymous.get("/api/no-such-route")
     assert missing.status_code == 404
     assert missing.json()["error"]["code"] == "not_found"
-    wrong = anonymous.client.put("/api/health", headers={"Origin": WEB_ORIGIN})
+    wrong = anonymous.client.put("/api/health", headers={"Origin": PUBLIC_URL})
     assert wrong.status_code == 405
     assert wrong.json()["error"]["code"] == "method_not_allowed"
 
@@ -161,7 +152,7 @@ def test_unexpected_errors_are_reported_without_details(
 
     monkeypatch.setattr(context, "adapters", broken)
     with TestClient(
-        create_app(context), base_url=API_ORIGIN, raise_server_exceptions=False
+        create_app(context), base_url=PUBLIC_URL, raise_server_exceptions=False
     ) as client:
         response = client.get("/api/verifiers")
     assert response.status_code == 500

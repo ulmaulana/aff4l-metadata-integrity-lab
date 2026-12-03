@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { StatusMark } from "../../src/components/ui/StatusMark";
-import { BASELINE_VERDICTS, RUN_RESULTS } from "../../src/lib/status";
+import { BASELINE_VERDICTS, RUN_PROGRESSES, RUN_RESULTS } from "../../src/lib/status";
 
 const GEOMETRY = ["cx", "cy", "r", "x", "y", "width", "height", "d", "stroke-width"] as const;
 
@@ -48,6 +48,11 @@ describe("StatusMark", () => {
       shapes.set(`baseline-${verdict}`, geometryOf(container));
       unmount();
     }
+    for (const progress of RUN_PROGRESSES) {
+      const { container, unmount } = render(<StatusMark progress={progress} />);
+      shapes.set(progress, geometryOf(container));
+      unmount();
+    }
     // Baseline Error deliberately reuses the Error mark; every other mark is unique.
     expect(shapes.get("baseline-error")).toBe(shapes.get("error"));
     shapes.delete("baseline-error");
@@ -66,6 +71,11 @@ describe("StatusMark", () => {
       if (container.innerHTML.includes("fill-tertiary")) signal.push(`baseline-${verdict}`);
       unmount();
     }
+    for (const progress of RUN_PROGRESSES) {
+      const { container, unmount } = render(<StatusMark progress={progress} />);
+      if (container.innerHTML.includes("tertiary")) signal.push(progress);
+      unmount();
+    }
     expect(signal).toEqual(["missed", "baseline-invalid"]);
   });
 
@@ -78,6 +88,27 @@ describe("StatusMark", () => {
     missed.unmount();
     const error = render(<StatusMark result="error" />);
     expect(error.container.querySelector("path")?.getAttribute("d")).toBe("M5 15L15 5");
+  });
+
+  it("draws a queued run as an empty dotted ring and a running one with a half-filled centre", () => {
+    render(
+      <>
+        <StatusMark progress="queued" />
+        <StatusMark progress="running" />
+      </>,
+    );
+    expect(screen.getByText("Queued")).toBeDefined();
+    expect(screen.getByText("Running")).toBeDefined();
+    const [queued, running] = [...document.querySelectorAll("svg")];
+    expect(queued?.getAttribute("data-status")).toBe("queued");
+    expect(queued?.children).toHaveLength(1);
+    expect(queued?.querySelector("circle")?.getAttribute("stroke-dasharray")).toBe("0 2");
+    expect(queued?.querySelector("circle")?.getAttribute("class")).toContain("stroke-graphite");
+    expect(running?.getAttribute("data-status")).toBe("running");
+    expect(running?.querySelector("circle")?.getAttribute("class")).toContain("stroke-primary");
+    expect(running?.querySelector("path")?.getAttribute("d")).toBe(
+      "M10 5.5A4.5 4.5 0 0 0 10 14.5Z",
+    );
   });
 
   it("renders the baseline verdict words", () => {

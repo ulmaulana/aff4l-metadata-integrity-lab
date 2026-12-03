@@ -10,14 +10,27 @@ from fastapi import APIRouter, Query
 
 from coverage_api import schemas
 from coverage_api.errors import COMMON_RESPONSES, ApiError, not_found
+from coverage_api.routes.common import IMPORT_BODY_LIMIT
 from coverage_api.security import AdminPrincipal, Context, DbSession
-from coverage_api.views import audit_event_out, queue_status_out, usage_out, user_out
+from coverage_api.views import (
+    audit_event_out,
+    import_plan_item_out,
+    queue_status_out,
+    runs_out,
+    usage_out,
+    user_out,
+)
 from coverage_core.capability import bundled_tables
+from coverage_core.errors import OpenSSLUnavailable
+from coverage_core.openssl import openssl_version
 from coverage_db.accounts import get_user, mark_for_deletion, set_suspended
 from coverage_db.admin import list_accounts, queue_status
 from coverage_db.audit import list_events, record_event
 from coverage_db.enums import AuditAction, OAuthProvider
-from coverage_db.models import User
+from coverage_db.erasure import record_erasure
+from coverage_db.models import RunSet, User
+from coverage_db.runs import import_manifests, import_plan, runs_in_service
+from coverage_db.sharing import latest_demo_run_set
 
 router = APIRouter(prefix="/api/admin", tags=["admin"], responses=COMMON_RESPONSES)
 
@@ -40,6 +53,23 @@ def get_queue_status(principal: AdminPrincipal, db: DbSession) -> schemas.QueueS
     return queue_status_out(queue_status(db))
 
 
+def _openssl_health() -> schemas.OpenSSLHealthOut:
+    try:
+        version = openssl_version()
+    except OpenSSLUnavailable as error:
+        return schemas.OpenSSLHealthOut(available=False, version=None, detail=str(error))
+    return schemas.OpenSSLHealthOut(available=True, version=version, detail=version)
+
+
+def _demo_run_set(db: DbSession) -> RunSet:
+    run_set = latest_demo_run_set(db)
+    if run_set is None:
+        raise ApiError(
+            404, "demo_unavailable", "The demonstration run set has not been prepared yet."
+        )
+    return run_set
+
+
 @router.get(
     "/verifiers", operation_id="getVerifierHealth", response_model=schemas.VerifierHealthOut
 )
@@ -55,6 +85,7 @@ def get_verifier_health(principal: AdminPrincipal, context: Context) -> schemas.
                 display_name=adapter.display_name,
                 version=adapter.version,
                 mode=adapter.mode,
+                runs_in_service=runs_in_service(adapter.key, adapter.mode),
                 healthy=state.ok,
                 detail=state.detail,
                 capability_confirmed=table.confirmed,
@@ -76,7 +107,9 @@ def get_verifier_health(principal: AdminPrincipal, context: Context) -> schemas.
         )
         for key, table in bundled_tables().items()
     ]
-    return schemas.VerifierHealthOut(adapters=health, capability_tables=tables)
+    return schemas.VerifierHealthOut(
+        openssl=_openssl_health(), adapters=health, capability_tables=tables
+    )
 
 
 @router.get("/users", operation_id="listUsers", response_model=schemas.AdminUserPage)
@@ -152,6 +185,7 @@ def delete_user_data(
     user = _managed_user(db, context, user_id)
     now = context.now()
     mark_for_deletion(db, user.id, now)
+    record_erasure(context.store, user.provider, user.subject, now)
     record_event(
         db,
         AuditAction.ADMIN_DELETE,
@@ -183,3 +217,43 @@ def list_audit_events(
         limit=page.limit,
         offset=page.offset,
     )
+
+
+@router.get(
+    "/demo/import-plan",
+    operation_id="getDemoImportPlan",
+    response_model=schemas.ImportPlanOut,
+)
+def get_demo_import_plan(principal: AdminPrincipal, db: DbSession) -> schemas.ImportPlanOut:
+    """Runs in the public demonstration run set waiting for imported manifests."""
+    run_set = _demo_run_set(db)
+    items = import_plan(db, run_set.id)
+    return schemas.ImportPlanOut(
+        run_set_id=run_set.id, items=[import_plan_item_out(item) for item in items]
+    )
+
+
+@router.post(
+    "/demo/imports",
+    operation_id="importDemoManifests",
+    response_model=schemas.ImportOut,
+    max_body_size=IMPORT_BODY_LIMIT,
+)
+def import_demo_manifests(
+    body: schemas.ImportIn, principal: AdminPrincipal, db: DbSession, context: Context
+) -> schemas.ImportOut:
+    """Import manifests produced by the CLI into the public demonstration run set (F6, F12)."""
+    run_set = _demo_run_set(db)
+    now = context.now()
+    imported = import_manifests(db, run_set.id, body.manifests, context.adapters(), now)
+    record_event(
+        db,
+        AuditAction.IMPORT,
+        actor_id=principal.user.id,
+        now=now,
+        target_type="run_set",
+        target_id=run_set.id,
+        details={"imported": len(imported), "demo": True},
+    )
+    db.commit()
+    return schemas.ImportOut(run_set_id=run_set.id, imported=runs_out(db, imported))

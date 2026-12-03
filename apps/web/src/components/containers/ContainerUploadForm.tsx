@@ -1,16 +1,17 @@
-import { useEffect, useId, useRef, useState, type SubmitEvent } from "react";
+import { useEffect, useRef, useState, type SubmitEvent } from "react";
 import { Link } from "react-router";
 import {
   CONTAINER_UPLOAD_LIMIT,
   UploadFailure,
   uploadContainer,
-  type UploadProgress,
+  type UploadProgress as Progress,
   type UploadStep,
   type UploadedContainer,
 } from "../../api/uploads";
-import { formatDigest, formatPercent, formatSize } from "../../lib/format";
+import { formatDigest, formatSize } from "../../lib/format";
 import { Button } from "../ui/Button";
 import { InputField } from "../ui/InputField";
+import { UploadProgress } from "../ui/UploadProgress";
 import { ErrorState } from "../ui/states";
 
 const STEP_LABELS: Readonly<Record<UploadStep, string>> = {
@@ -21,13 +22,15 @@ const STEP_LABELS: Readonly<Record<UploadStep, string>> = {
 
 type UploadState =
   | { phase: "idle" }
-  | { phase: "working"; step: UploadStep; progress: UploadProgress | null }
+  | { phase: "working"; step: UploadStep; progress: Progress | null }
   | { phase: "done"; container: UploadedContainer }
   | { phase: "failed"; step: UploadStep; message: string };
 
 export interface ContainerUploadFormProps {
   /** Injected in tests; the signed-URL upload of api/uploads.ts by default. */
   upload?: typeof uploadContainer;
+  /** Called once the api has validated and recorded the container. */
+  onUploaded?: (container: UploadedContainer) => void;
 }
 
 /**
@@ -35,8 +38,10 @@ export interface ContainerUploadFormProps {
  * file to the signed upload URL with visible progress, then shows what the api
  * recorded or why it rejected the container.
  */
-export function ContainerUploadForm({ upload = uploadContainer }: ContainerUploadFormProps) {
-  const headingId = useId();
+export function ContainerUploadForm({
+  upload = uploadContainer,
+  onUploaded,
+}: ContainerUploadFormProps) {
   const [file, setFile] = useState<File | null>(null);
   const [fileError, setFileError] = useState<string | undefined>(undefined);
   const [state, setState] = useState<UploadState>({ phase: "idle" });
@@ -65,6 +70,7 @@ export function ContainerUploadForm({ upload = uploadContainer }: ContainerUploa
         },
       });
       setState({ phase: "done", container });
+      onUploaded?.(container);
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return;
       setState(
@@ -88,10 +94,7 @@ export function ContainerUploadForm({ upload = uploadContainer }: ContainerUploa
   const working = state.phase === "working";
 
   return (
-    <section aria-labelledby={headingId} className="flex flex-col gap-md">
-      <h2 id={headingId} className="type-headline-md text-primary">
-        Add container
-      </h2>
+    <div className="flex flex-col gap-md">
       <form noValidate onSubmit={onSubmit} className="flex flex-col items-start gap-md">
         <InputField
           label="Container file"
@@ -122,22 +125,7 @@ export function ContainerUploadForm({ upload = uploadContainer }: ContainerUploa
           <>
             <p className="type-body-md text-primary">{STEP_LABELS[state.step]}</p>
             {state.step === "send" && state.progress !== null ? (
-              <>
-                <progress
-                  aria-label="Upload progress"
-                  value={state.progress.sent}
-                  max={state.progress.total}
-                  className={[
-                    "h-2 w-full max-w-96 appearance-none rounded-none bg-on-primary",
-                    "[&::-webkit-progress-bar]:bg-on-primary [&::-webkit-progress-value]:bg-primary",
-                    "[&::-moz-progress-bar]:bg-primary",
-                  ].join(" ")}
-                />
-                <p className="type-label-sm text-secondary tabular-nums">
-                  {formatSize(state.progress.sent)} of {formatSize(state.progress.total)} sent (
-                  {formatPercent(state.progress.sent, state.progress.total)})
-                </p>
-              </>
+              <UploadProgress progress={state.progress} />
             ) : null}
           </>
         ) : null}
@@ -166,6 +154,6 @@ export function ContainerUploadForm({ upload = uploadContainer }: ContainerUploa
           }}
         />
       ) : null}
-    </section>
+    </div>
   );
 }

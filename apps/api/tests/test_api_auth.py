@@ -36,10 +36,10 @@ def test_github_sign_in_creates_an_account_and_a_server_side_session(
     csrf_cookie = set_cookie_headers(response.headers.multi_items(), "coverage_csrf")[0]
     assert "httponly" not in csrf_cookie.lower()
     assert "secure" in csrf_cookie.lower()
-    assert "domain=lab.test" in csrf_cookie.lower()  # readable by the web on lab.test
+    assert "domain=" not in csrf_cookie.lower()  # host-only on the shared origin
     me = anonymous.get("/api/me").json()
     assert me["signed_in"] is True
-    assert me["csrf_token"] == anonymous.csrf
+    assert "csrf_token" not in me
     assert me["user"]["display_name"] == "Ada Fixture"
     assert me["user"]["email"] == "ada@example.test"
     assert me["user"]["provider"] == "github"
@@ -62,7 +62,7 @@ def test_pkce_challenge_and_state_are_sent_to_the_provider(
     assert target.netloc == "github.com"
     assert query["code_challenge_method"] == ["S256"]
     assert len(query["state"][0]) >= 43
-    assert query["redirect_uri"] == ["https://api.lab.test/api/auth/github/callback"]
+    assert query["redirect_uri"] == ["https://lab.test/api/auth/github/callback"]
     assert query["client_id"] == ["github-fixture-client"]
 
 
@@ -136,9 +136,7 @@ def test_a_state_cannot_be_used_twice(anonymous: Browser, providers: FakeProvide
         "/api/auth/github/callback", params={"code": code, "state": state}, follow_redirects=False
     )
     assert first.headers["location"] == "https://lab.test/"
-    anonymous.client.cookies.set(
-        "coverage_oauth_state", state, domain="api.lab.test", path="/api/auth"
-    )
+    anonymous.client.cookies.set("coverage_oauth_state", state, domain="lab.test", path="/api/auth")
     again = anonymous.get(
         "/api/auth/github/callback", params={"code": code, "state": state}, follow_redirects=False
     )

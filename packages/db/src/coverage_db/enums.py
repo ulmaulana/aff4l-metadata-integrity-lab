@@ -16,6 +16,7 @@ from coverage_core.spec import HashAlgorithm, SignatureForm
 class OAuthProvider(StrEnum):
     GITHUB = "github"
     GOOGLE = "google"
+    LOCAL = "local"
     SYSTEM = "system"
     """The built-in account that owns the public demonstration run set."""
 
@@ -51,9 +52,11 @@ class UploadPurpose(StrEnum):
 
 
 class AuditAction(StrEnum):
+    REGISTER = "register"
     SIGN_IN = "sign_in"
     SIGN_OUT = "sign_out"
     SIGN_OUT_EVERYWHERE = "sign_out_everywhere"
+    PASSWORD_CHANGE = "password_change"  # noqa: S105  # audit action name
     UPLOAD = "upload"
     BUILD = "build"
     MUTATION = "mutation"
@@ -71,6 +74,8 @@ class AuditAction(StrEnum):
     ADMIN_SUSPEND = "admin_suspend"
     ADMIN_UNSUSPEND = "admin_unsuspend"
     ADMIN_DELETE = "admin_delete"
+    ADMIN_PASSWORD_RESET = "admin_password_reset"  # noqa: S105  # audit action name
+    ADMIN_ROLE_CHANGE = "admin_role_change"
     PURGE = "purge"
     IMPORT = "import"
     PROCESS = "process"

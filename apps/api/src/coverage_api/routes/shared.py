@@ -1,8 +1,7 @@
 """A shared run set, read-only by link (F8), with re-run for signed-in examiners.
 
 The share token travels in the `token` query parameter, never in the path:
-Caddy's access log redacts query strings and the API logs route templates
-only, so tokens do not reach any log.
+the API logs route templates only, so tokens do not reach any log.
 
 A re-run is allowed only when the link allows it and the examiner is signed
 in. The new run is appended to the shared run set, attributed to the examiner
@@ -16,7 +15,6 @@ from fastapi.responses import Response
 
 from coverage_api import run_set_reads, schemas
 from coverage_api.errors import COMMON_RESPONSES, ApiError
-from coverage_api.routes.common import BINARY_RESPONSE
 from coverage_api.routes.runs import adapter_for_run, verifier_of
 from coverage_api.security import Context, CurrentPrincipal, DbSession
 from coverage_api.views import run_out, run_set_out
@@ -100,7 +98,7 @@ def rerun_shared_run(
     adapter = adapter_for_run(context, row.verifier)
     now = context.now()
     lock_user(db, principal.user.id)
-    with unit_of_work(db, context.storage):
+    with unit_of_work(db, context.store):
         new_run = rerun(
             db,
             context.deferrer,
@@ -162,11 +160,10 @@ def export_shared_json(access: Shared, db: DbSession, context: Context) -> Respo
 @router.get(
     "/containers/{container_id}/download",
     operation_id="downloadSharedContainer",
-    response_class=Response,
-    responses=BINARY_RESPONSE,
+    response_model=schemas.DownloadOut,
 )
 def download_shared_container(
     container_id: int, access: Shared, db: DbSession, context: Context
-) -> Response:
-    """A container used by a run of the shared run set (for manual verifiers)."""
-    return run_set_reads.container_download(db, context.storage, access.run_set, container_id)
+) -> schemas.DownloadOut:
+    """A short-lived URL for a container used by a run of the shared run set."""
+    return run_set_reads.container_download(db, context.store, access.run_set, container_id)

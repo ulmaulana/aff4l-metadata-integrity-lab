@@ -3,7 +3,7 @@
 import datetime as dt
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from coverage_core.capability import AdapterMode
 from coverage_core.inspector import MemberRole
@@ -65,12 +65,34 @@ class ProvidersOut(Model):
 class UserOut(Model):
     id: int
     provider: OAuthProvider
+    username: str | None = None
     display_name: str
     email: str | None
     role: Role
     is_admin: bool
     suspended: bool
     created_at: dt.datetime
+
+
+class RegisterIn(Model):
+    username: str
+    password: SecretStr
+    display_name: str | None = None
+
+
+class LoginIn(Model):
+    username: str
+    password: SecretStr
+
+
+class PasswordChangeIn(Model):
+    current_password: SecretStr
+    new_password: SecretStr
+
+
+class PasswordChangeOut(Model):
+    password_changed: bool
+    other_sessions_ended: int
 
 
 class MeOut(Model):

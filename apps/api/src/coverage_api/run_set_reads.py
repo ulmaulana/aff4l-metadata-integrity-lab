@@ -37,7 +37,10 @@ CSV_RESPONSE: dict[int | str, dict[str, Any]] = {
     200: {"content": {"text/csv": {}}, "description": "One row per finished run"}
 }
 JSON_EXPORT_RESPONSE: dict[int | str, dict[str, Any]] = {
-    200: {"content": {"application/json": {}}, "description": "The run set with all manifests"}
+    200: {
+        "content": {"application/json": {"schema": {"type": "object"}}},
+        "description": "The run set with all manifests",
+    }
 }
 
 

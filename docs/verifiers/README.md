@@ -10,7 +10,7 @@ version's capability table:
 | Gemino | 2.11.0 | manual | [gemino-2.11.0.md](gemino-2.11.0.md) | `packages/core/src/coverage_core/capabilities/gemino-2.11.0.toml` |
 
 Third-party verifiers are objects under test. They are never patched, forked
-or wrapped in a way that changes their verdict (`CLAUDE.md`, domain rules).
+or wrapped in a way that changes their verdict (see `docs/PRD.md`).
 
 ## The capability-table rule (PRD section 5)
 

@@ -110,24 +110,25 @@ def test_registry_order_and_modes() -> None:
 
 
 @pytest.mark.parametrize(
-    ("adapter", "version", "display_name"),
+    ("adapter", "version", "display_name", "confirmed"),
     [
-        (FactumAdapter(), "2.6.0", "factum-rs"),
-        (Aff4ForensicAdapter(), "0.1.2", "aff4-forensic"),
-        (GeminoAdapter(), "2.11.0", "Gemino"),
+        (FactumAdapter(), "2.6.0", "factum-rs", False),
+        (Aff4ForensicAdapter(), "0.1.2", "aff4-forensic", True),
+        (GeminoAdapter(), "2.11.0", "Gemino", False),
     ],
 )
 def test_capability_tables_resolve(
     adapter: FactumAdapter | Aff4ForensicAdapter | GeminoAdapter,
     version: str,
     display_name: str,
+    confirmed: bool,
 ) -> None:
     table = adapter.capabilities
     assert (table.verifier, table.version) == (adapter.key, version)
     assert adapter.version == version
     assert adapter.display_name == display_name == table.display_name
     assert table.mode is adapter.mode
-    assert not table.confirmed
+    assert table.confirmed is confirmed
     assert (REPOSITORY / table.source).is_file()
 
 
@@ -389,7 +390,7 @@ def test_execute_run_with_the_aff4_forensic_adapter(double: Path, raw_source: by
     assert manifest.verifier == "aff4-forensic"
     assert manifest.verifier_version == "0.1.2"
     assert manifest.mode is AdapterMode.AUTOMATED
-    assert not manifest.capability_confirmed
+    assert manifest.capability_confirmed
     assert manifest.baseline_verdict is Verdict.VALID
     assert manifest.exit_code == 0
     edited = mutate(MutationRequest(MutationId.M11, PROFILE), raw_source)

@@ -91,6 +91,14 @@ export function MethodPage() {
       <PageSection title="Specification under test">
         <p className="type-body-md text-primary">{SPECIFICATION_REVISION}.</p>
       </PageSection>
+      <PageSection title="Profiles">
+        <p className="max-w-[72ch] type-body-md text-secondary">
+          A coverage matrix is measured for one profile: one metadata hash algorithm (SHA-256 or
+          SHA-512) and one signature form (detached CMS or raw signature). Both are chosen in the
+          header of the pages they change: the hash algorithm and the signature form above each
+          matrix, and the hash algorithm on the mutations page.
+        </p>
+      </PageSection>
       <PageSection title="Results">
         <ul className="flex flex-col gap-md">
           {results.map(({ result, meaning }) => (

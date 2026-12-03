@@ -1,12 +1,12 @@
 # Capability table of aff4-forensic 0.1.2 (crates.io), run through
-# tools/aff4-forensic-harness. Every value is from reading the crate source
-# (aff4-forensic 0.1.2 and its aff4 0.2.6 reader); no direct test has been run,
-# so confirmed stays false. Evidence per row: docs/verifiers/aff4-forensic-0.1.2.md
+# tools/aff4-forensic-harness. Confirmed by direct test on 2026-12-02
+# (Rust 1.87.0, 18/18 harness tests and 48 lab container runs).
+# Evidence per row: docs/verifiers/aff4-forensic-0.1.2.md
 verifier = "aff4-forensic"
 display_name = "aff4-forensic"
 version = "0.1.2"
 mode = "automated"
-confirmed = false
+confirmed = true
 source = "docs/verifiers/aff4-forensic-0.1.2.md"
 
 [protections]

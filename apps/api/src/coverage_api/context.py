@@ -20,6 +20,7 @@ from sqlmodel import Session
 
 from coverage_api.cookies import Cookies
 from coverage_api.supabase_storage import SupabaseObjectStore
+from coverage_api.throttle import DEFAULT_AUTH_LIMITS, AuthLimits
 from coverage_core.adapters import registry
 from coverage_core.adapters.base import VerifierAdapter
 from coverage_db.engine import create_db_engine
@@ -77,6 +78,7 @@ class ApiContext:
     clock: Callable[[], dt.datetime] = utcnow
     rate_limit_per_minute: int = RATE_LIMIT_PER_MINUTE
     quotas: QuotaLimits = field(default_factory=lambda: DEFAULT_QUOTAS)
+    auth_limits: AuthLimits = field(default_factory=lambda: DEFAULT_AUTH_LIMITS)
     rate_limit_key: bytes = field(default_factory=lambda: secrets.token_bytes(32))
 
     @classmethod

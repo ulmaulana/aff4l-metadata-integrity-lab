@@ -3,10 +3,11 @@
 import datetime as dt
 import re
 from collections.abc import Sequence
-from typing import Any, Final
+from typing import Final
 
 from fastapi import UploadFile
 from fastapi.responses import Response
+from sqlmodel import Session
 
 from coverage_api import schemas
 from coverage_api.context import ApiContext
@@ -25,7 +26,6 @@ from coverage_db.uploads import (
     create_pending_upload,
     get_pending_upload,
 )
-from sqlmodel import Session
 
 MIB: Final = 1024 * 1024
 CONTAINER_LIMIT: Final = DEFAULT_LIMITS.max_container_bytes  # 25 MiB (PRD section 8)

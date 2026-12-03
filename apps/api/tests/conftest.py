@@ -18,7 +18,7 @@ from coverage_api.app import create_app
 from coverage_api.context import ApiContext
 from coverage_api.testing import (
     ADMIN_SUBJECT,
-    API_ORIGIN,
+    PUBLIC_URL,
     Browser,
     Clock,
     FakeProviders,
@@ -31,7 +31,7 @@ from coverage_core.spec import SignatureForm
 from coverage_db.engine import create_db_engine
 from coverage_db.queue import ProcrastinateDeferrer, RunDeferrer
 from coverage_db.queue import create_app as create_queue
-from coverage_db.storage import Storage
+from coverage_db.storage import LocalObjectStore
 from coverage_db.testing import (
     TestDatabase,
     database_url_for_tests,
@@ -51,7 +51,7 @@ def test_database() -> Iterator[TestDatabase]:
 
 @pytest.fixture(scope="session")
 def engine(test_database: TestDatabase) -> Iterator[Engine]:
-    created = create_db_engine(test_database.url, test_database.schema, pool_size=4, max_overflow=4)
+    created = create_db_engine(test_database.url, test_database.schema)
     yield created
     created.dispose()
 
@@ -72,25 +72,26 @@ def clock() -> Clock:
 
 
 @pytest.fixture
-def storage(tmp_path: Path) -> Storage:
-    return Storage(tmp_path / "store")
+def store(tmp_path: Path) -> LocalObjectStore:
+    return LocalObjectStore(tmp_path / "store")
 
 
 @pytest.fixture
 def context(
     engine: Engine,
     test_database: TestDatabase,
-    storage: Storage,
+    store: LocalObjectStore,
     deferrer: RunDeferrer,
     providers: FakeProviders,
     clock: Clock,
 ) -> ApiContext:
     truncate_all(engine)
     return ApiContext(
-        settings=make_settings(test_database.url, test_database.schema, storage.root, providers),
+        settings=make_settings(test_database.url, test_database.schema, store.root, providers),
         engine=engine,
-        storage=storage,
+        store=store,
         deferrer=deferrer,
+        queue_app_factory=lambda: create_queue(test_database.url, test_database.schema),
         adapters=fixture_adapters,
         oauth_transport=httpx.MockTransport(providers.handle),
         clock=clock,
@@ -108,7 +109,7 @@ def browser_factory(app: FastAPI) -> Iterator[Callable[[], Browser]]:
     clients: list[TestClient] = []
 
     def make() -> Browser:
-        client = TestClient(app, base_url=API_ORIGIN)
+        client = TestClient(app, base_url=PUBLIC_URL)
         client.__enter__()
         clients.append(client)
         return Browser(client)
@@ -161,6 +162,6 @@ def raw_bytes() -> bytes:
 
 
 @pytest.fixture
-def worker(engine: Engine, storage: Storage, deferrer: RunDeferrer) -> Callable[[], int]:
-    """Executes every queued run the way the worker does; returns how many ran."""
-    return lambda: drain_queue(engine, storage, deferrer)
+def worker(engine: Engine, store: LocalObjectStore, deferrer: RunDeferrer) -> Callable[[], int]:
+    """Executes every queued run the way the batch processor does; returns how many ran."""
+    return lambda: drain_queue(engine, store, deferrer)

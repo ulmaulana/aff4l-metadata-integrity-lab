@@ -1,7 +1,7 @@
 # web
 
 The AFF4-L Coverage Lab single-page app. Development commands are in the
-repository's `CLAUDE.md`.
+repository's `README.md`.
 
 ## One origin
 

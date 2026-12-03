@@ -5,8 +5,9 @@ browser to storage through a signed URL (`POST /api/containers/uploads`); the
 api then reads the object into memory with the PRD section 8 limits
 (coverage_core.zipio.read_container) and records it or deletes it
 (`POST /api/containers/uploads/{upload_id}/complete`). Uploads are deleted
-after 14 days. Downloads are short-lived signed URLs. An uploaded signing key is read in memory, handed to coverage_core once
-for this build and never stored or logged.
+after 14 days. Downloads are short-lived signed URLs. An uploaded signing key
+is read in memory, handed to coverage_core once for this build and never stored
+or logged.
 """
 
 import datetime as dt
@@ -15,8 +16,6 @@ from typing import Annotated
 
 from fastapi import APIRouter, File, Form, Query, UploadFile
 from fastapi.responses import Response
-
-from coverage_core.errors import ContainerRejected
 
 from coverage_api import schemas
 from coverage_api.errors import COMMON_RESPONSES, ApiError, format_mib, not_found
@@ -37,6 +36,7 @@ from coverage_api.routes.common import (
 from coverage_api.security import Context, CurrentPrincipal, DbSession
 from coverage_api.views import container_out, inspection_out, verification_out
 from coverage_core.builder import BuildOptions, EvidenceFile, SignatureOptions, sample_files
+from coverage_core.errors import ContainerRejected
 from coverage_core.inspector import inspect
 from coverage_core.mutations import applicable, editable_fields
 from coverage_core.pki import KeyType, SigningMaterial, load_signing_material
@@ -391,7 +391,8 @@ def get_mutation_applicability(
     """For each mutation, whether it applies to this container, else why not."""
     container = _owned(db, principal, container_id)
     reasons = applicable(
-        context.store.get(container.storage_path, max_bytes=CONTAINER_LIMIT), Profile(hash_algorithm, signature_form)
+        context.store.get(container.storage_path, max_bytes=CONTAINER_LIMIT),
+        Profile(hash_algorithm, signature_form),
     )
     return schemas.ApplicabilityOut(
         profile=schemas.ProfileOut(hash_algorithm=hash_algorithm, signature_form=signature_form),

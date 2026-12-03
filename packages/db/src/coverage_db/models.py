@@ -77,14 +77,23 @@ def _timestamp() -> UTCDateTime:
 
 
 class User(SQLModel, table=True):
-    """An account. Only the OAuth subject, display name and email are personal data."""
+    """An account. Supports OAuth identities and local username/password accounts."""
 
     __tablename__ = "user"
-    __table_args__ = (sa.UniqueConstraint("provider", "subject"),)
+    __table_args__ = (
+        sa.UniqueConstraint("provider", "subject"),
+        sa.CheckConstraint(
+            "username IS NULL OR username ~ '^[a-z0-9][a-z0-9_-]{2,31}$'",
+            name="username_format",
+        ),
+    )
 
     id: int = Field(default=None, primary_key=True)
     provider: OAuthProvider = Field(sa_type=enum_column(OAuthProvider, "oauth_provider"))
     subject: str = Field(max_length=255)
+    username: str | None = Field(default=None, max_length=32, unique=True)
+    password_hash: str | None = Field(default=None, max_length=255)
+    password_changed_at: dt.datetime | None = Field(default=None, sa_type=_timestamp())
     display_name: str = Field(max_length=255)
     email: str | None = Field(default=None, max_length=320)
     role: Role = Field(default=Role.USER, sa_type=enum_column(Role, "user_role"))

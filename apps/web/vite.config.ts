@@ -9,6 +9,9 @@ export default defineConfig(({ mode }) => {
   const storageOrigin = normalizeStorageOrigin(
     loadEnv(mode, ".", "VITE_COVERAGE_").VITE_COVERAGE_STORAGE_ORIGIN,
   );
+  const rawApiProxy = loadEnv(mode, ".", "VITE_API_").VITE_API_PROXY_TARGET;
+  const apiProxyTarget =
+    rawApiProxy !== undefined && rawApiProxy !== "" ? rawApiProxy : "http://127.0.0.1:8000";
 
   return {
     plugins: [react(), tailwindcss()],
@@ -18,10 +21,13 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       proxy: {
-        "/api": { target: "http://127.0.0.1:8000" },
+        "/api": { target: apiProxyTarget },
       },
     },
     preview: {
+      proxy: {
+        "/api": { target: apiProxyTarget },
+      },
       // The production headers (security-headers.mjs), so the Playwright suite
       // fails on any inline script, injected <style> element, style=""
       // attribute, external font or request to an origin the policy omits.

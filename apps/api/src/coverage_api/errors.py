@@ -21,8 +21,10 @@ from coverage_core.errors import (
     SigningError,
     TurtleSyntaxError,
 )
+from coverage_db.credentials import CredentialError, CredentialProblem
 from coverage_db.operations import OperationError, RunStateError
 from coverage_db.quotas import QuotaExceeded, QuotaKind
+from coverage_db.runs import ImportFailed
 from coverage_db.storage import StorageError
 
 logger = logging.getLogger("coverage_api.errors")
@@ -84,6 +86,23 @@ _HTTP_CODES = {
     405: ("method_not_allowed", "This method is not allowed here."),
     413: ("request_too_large", "Upload failed: the request body is larger than allowed."),
     415: ("unsupported_media_type", "The request body type is not accepted here."),
+}
+
+
+_CREDENTIAL_MESSAGES: dict[CredentialProblem, str] = {
+    CredentialProblem.USERNAME_INVALID: (
+        "A username has 3 to 32 characters from a-z, 0-9, _ and -, "
+        "and starts with a letter or digit."
+    ),
+    CredentialProblem.USERNAME_RESERVED: "This username is reserved. Choose another.",
+    CredentialProblem.PASSWORD_TOO_SHORT: "The password is too short: use at least 10 characters.",
+    CredentialProblem.PASSWORD_TOO_LONG: "The password is too long: use at most 128 characters.",
+    CredentialProblem.PASSWORD_MATCHES_USERNAME: (
+        "The password must not be the same as the username."
+    ),
+    CredentialProblem.DISPLAY_NAME_INVALID: (
+        "Use at most 64 visible characters for the display name, or leave it empty."
+    ),
 }
 
 
@@ -180,9 +199,24 @@ def install_handlers(app: FastAPI) -> None:
     async def _run_state(request: Request, error: RunStateError) -> JSONResponse:
         return error_response(409, "run_state", str(error))
 
+    @app.exception_handler(CredentialError)
+    async def _credential_error(request: Request, error: CredentialError) -> JSONResponse:
+        return error_response(422, error.problem.value, _CREDENTIAL_MESSAGES[error.problem])
+
     @app.exception_handler(OperationError)
     async def _operation_error(request: Request, error: OperationError) -> JSONResponse:
         return error_response(422, "invalid_request", str(error))
+
+    @app.exception_handler(ImportFailed)
+    async def _import_failed(request: Request, error: ImportFailed) -> JSONResponse:
+        details = [{"index": problem.index, "reason": problem.reason} for problem in error.problems]
+        return error_response(
+            422,
+            "import_rejected",
+            "Importing the manifests failed: at least one manifest was rejected; nothing was "
+            "stored.",
+            details,
+        )
 
     @app.exception_handler(StorageError)
     async def _storage_error(request: Request, error: StorageError) -> JSONResponse:

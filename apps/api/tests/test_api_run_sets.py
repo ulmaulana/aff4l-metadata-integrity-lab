@@ -58,7 +58,9 @@ def test_run_set_matrix_after_every_run_finishes(
         params={"hash_algorithm": "sha256", "signature_form": "cms"},
     ).json()
     assert matrix["rows"] == [m.value for m in MutationId]
-    assert matrix["columns"] == [{"key": "reference", "display_name": "Reference verifier"}]
+    assert matrix["columns"] == [
+        {"key": "reference", "display_name": "Reference verifier", "version": "1.0.0"}
+    ]
     (summary,) = matrix["column_summaries"]
     assert summary["baseline_verdict"] == "valid"
     assert summary["counts"] is True
@@ -174,7 +176,7 @@ def test_share_link_gives_read_only_access_until_revoked(
     assert detail["manifest"] is not None
     assert anonymous.get("/api/shared/export.csv", params={"token": token}).status_code == 200
     source_id = run_set["plan"]["sources"][0]["container_id"]
-    download = anonymous.get(
+    download = anonymous.download(
         f"/api/shared/containers/{source_id}/download", params={"token": token}
     )
     assert download.content == cms_bytes
@@ -270,7 +272,7 @@ def seed_demo(context: ApiContext, db: Session) -> int:
     now = dt.datetime.now(dt.UTC)
     system = ensure_system_user(db, now)
     db.commit()
-    with unit_of_work(db, context.storage) as files:
+    with unit_of_work(db, context.store) as files:
         cms = store_upload(
             db,
             files,
@@ -337,7 +339,58 @@ def test_demo_run_set_is_public_read_only_and_flagged(
     assert anonymous.get(f"/api/demo/runs/{runs['items'][0]['id']}").status_code == 200
     assert anonymous.get("/api/demo/export.json").status_code == 200
     source_id = demo["run_set"]["plan"]["sources"][0]["container_id"]
-    assert anonymous.get(f"/api/demo/containers/{source_id}/download").status_code == 200
+    assert anonymous.download(f"/api/demo/containers/{source_id}/download").status_code == 200
     private = alice.upload(fixture_container(SignatureForm.CMS, seed="private"))
     assert anonymous.get(f"/api/demo/containers/{private['id']}/download").status_code == 404
     assert alice.get(f"/api/run-sets/{demo_id}").status_code == 404
+
+
+def test_run_set_process_and_manifest_import(alice: Browser, cms_bytes: bytes) -> None:
+    from coverage_core.adapters import Aff4ForensicAdapter
+    from coverage_core.adapters.base import AdapterOutcome
+    from coverage_core.mutations import Recipe
+    from coverage_core.profile import Profile
+    from coverage_core.runs import build_manifest
+
+    source = alice.upload(cms_bytes, "cms.aff4l")
+    run_set = alice.post(
+        "/api/run-sets",
+        json={
+            "name": "Mixed automated and imported",
+            "sources": [{"signature_form": "cms", "container_id": source["id"]}],
+            "profiles": [{"hash_algorithm": "sha256", "signature_form": "cms"}],
+            "mutations": ["M12", "M1"],
+            "verifiers": ["reference", "aff4-forensic"],
+        },
+    ).json()
+    processed = alice.post(f"/api/run-sets/{run_set['id']}/process")
+    assert processed.status_code == 200, processed.text
+    assert processed.json()["batch"]["executed"] == 2
+    assert processed.json()["run_set"]["status_counts"] == {"finished": 2, "awaiting_import": 2}
+
+    plan = alice.get(f"/api/run-sets/{run_set['id']}/import-plan").json()
+    assert len(plan["items"]) == 2
+    adapter = Aff4ForensicAdapter()
+    now = dt.datetime.now(dt.UTC)
+    manifests = [
+        build_manifest(
+            adapter,
+            Recipe.from_dict(item["recipe"]),
+            item["mutated_digest"],
+            Profile.from_dict(item["profile"]),
+            AdapterOutcome.failure("no aff4:ImageStream found in metadata"),
+            started_at=now,
+            finished_at=now,
+        ).to_dict()
+        for item in plan["items"]
+    ]
+    imported = alice.post(f"/api/run-sets/{run_set['id']}/imports", json={"manifests": manifests})
+    assert imported.status_code == 200, imported.text
+    assert len(imported.json()["imported"]) == 2
+    assert all(run["imported"] is True for run in imported.json()["imported"])
+    assert alice.get(f"/api/run-sets/{run_set['id']}/import-plan").json()["items"] == []
+
+    # Rejects re-import when no run waits for import.
+    again = alice.post(f"/api/run-sets/{run_set['id']}/imports", json={"manifests": manifests[:1]})
+    assert again.status_code == 422
+    assert again.json()["error"]["code"] == "import_rejected"

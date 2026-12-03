@@ -18,32 +18,11 @@ from alembic.config import Config
 from sqlalchemy import Engine, create_engine, pool, text
 
 from coverage_db.engine import connection_options, sqlalchemy_url
+from coverage_db.maintenance import APPLICATION_TABLES, QUEUE_TABLES
 from coverage_db.settings import check_schema_name
 
 TEST_DATABASE_ENV: Final = "COVERAGE_TEST_DATABASE_URL"
 SCRIPT_LOCATION: Final = "coverage_db:alembic"
-
-APPLICATION_TABLES: Final = (
-    "rate_limit_window",
-    "pending_upload",
-    "audit_event",
-    "run_attachment",
-    "share_link",
-    "run",
-    "run_set",
-    "mutation",
-    "verifier",
-    "container",
-    "oauth_state",
-    "session",
-    '"user"',
-)
-QUEUE_TABLES: Final = (
-    "procrastinate_events",
-    "procrastinate_periodic_defers",
-    "procrastinate_jobs",
-    "procrastinate_workers",
-)
 
 
 def database_url_for_tests() -> str | None:

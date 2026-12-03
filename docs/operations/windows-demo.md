@@ -104,6 +104,40 @@ Stop everything (all three windows and their child processes) with:
 powershell -ExecutionPolicy Bypass -File infra\dev\start-demo.ps1 -Stop
 ```
 
+### Starting from an empty state (cleaning the database)
+
+To demonstrate the application when the database is empty (no demonstration run
+set, no containers, no runs), start with `-Clean` (which clears the database
+and stored files and skips `seed-demo`):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File infra\dev\start-demo.ps1 -Clean -OpenBrowser
+```
+
+Combine `-Clean -SkipSetup` for a fast restart into an empty state without
+re-syncing packages or rebuilding the web bundle, or pass `-NoSeed` to skip
+seeding without clearing existing rows. Add `-KeepUsers` with `-Clean` to keep
+registered accounts and active sessions while clearing all lab data.
+
+To clear the database and stored files on demand (for example between rehearsal
+runs or in `Supabase` mode):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File infra\dev\reset-database.ps1
+```
+
+Options on `reset-database.ps1`:
+
+- `-Force`: skip the `RESET` confirmation prompt.
+- `-KeepUsers`: keep accounts, active sessions, sign-in states and the erasure ledger.
+- `-SeedDemo`: immediately rebuild the public demonstration run set after clearing.
+- `-Mode Supabase`: target the test project configured in `.env.supabase`.
+
+The underlying management command can also be invoked directly when environment
+variables are already loaded:
+`uv run --package coverage-api python -m coverage_api.manage reset-db --yes`
+(supports `--keep-users` and `--seed-demo`).
+
 The script never prints a setting's value, only the names of missing or
 invalid ones. It sets the variables for the started processes and removes
 them from the calling console again. The process list is kept in

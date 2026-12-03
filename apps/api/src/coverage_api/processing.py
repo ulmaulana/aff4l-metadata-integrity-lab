@@ -37,10 +37,9 @@ from procrastinate.worker import Worker
 from sqlalchemy import Engine
 from sqlmodel import Session, col
 
-from coverage_core.adapters.base import VerifierAdapter
+from coverage_core.adapters.base import AdapterOutcome, VerifierAdapter
 from coverage_core.limits import DEFAULT_LIMITS
 from coverage_core.runs import RunManifest, build_manifest, execute_run
-from coverage_core.adapters.base import AdapterOutcome
 from coverage_db.enums import RunStatus
 from coverage_db.models import Run
 from coverage_db.queue import EXECUTE_RUN, RunDeferrer
@@ -202,11 +201,11 @@ def process_batch(
 
             def stop() -> None:
                 processor.report.stopped_by_budget = True
-                worker.stop()
+                worker.stop()  # type: ignore[no-untyped-call]
 
             handle = asyncio.get_running_loop().call_later(budget_seconds, stop)
             try:
-                await worker.run()
+                await worker.run()  # type: ignore[no-untyped-call]
             finally:
                 handle.cancel()
 

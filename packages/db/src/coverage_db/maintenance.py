@@ -18,8 +18,9 @@ rows are gone.
 import contextlib
 import datetime as dt
 from dataclasses import dataclass
+from typing import Final
 
-from sqlalchemy import delete, or_
+from sqlalchemy import Engine, delete, or_, text
 from sqlmodel import Session, col, select
 
 from coverage_db.accounts import accounts_marked_for_deletion
@@ -38,10 +39,41 @@ from coverage_db.models import (
     UserSession,
 )
 from coverage_db.rate_limit import purge_windows
-from coverage_db.storage import LocalObjectStore, ObjectStore, StorageError, unit_of_work
+from coverage_db.storage import (
+    LEDGER_PREFIX,
+    LocalObjectStore,
+    ObjectStore,
+    StorageError,
+    unit_of_work,
+)
 from coverage_db.uploads import expired_pending_uploads, pending_keys
 
 ORPHAN_GRACE = dt.timedelta(hours=1)
+
+LAB_DATA_TABLES: Final = (
+    "rate_limit_window",
+    "pending_upload",
+    "audit_event",
+    "run_attachment",
+    "share_link",
+    "run",
+    "run_set",
+    "mutation",
+    "verifier",
+    "container",
+)
+ACCOUNT_TABLES: Final = (
+    "oauth_state",
+    "session",
+    '"user"',
+)
+APPLICATION_TABLES: Final = (*LAB_DATA_TABLES, *ACCOUNT_TABLES)
+QUEUE_TABLES: Final = (
+    "procrastinate_events",
+    "procrastinate_periodic_defers",
+    "procrastinate_jobs",
+    "procrastinate_workers",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +83,14 @@ class MaintenanceReport:
     expired_sessions: int
     expired_uploads: int
     orphan_objects: int
+
+
+@dataclass(frozen=True, slots=True)
+class ResetReport:
+    tables_cleared: int
+    objects_removed: int
+    ledger_entries_removed: int
+    kept_users: bool
 
 
 def purge_expired_uploads(session: Session, store: ObjectStore, now: dt.datetime) -> int:
@@ -211,4 +251,44 @@ def run_maintenance(session: Session, store: ObjectStore, now: dt.datetime) -> M
         expired_sessions=expire_sessions(session, now),
         expired_uploads=expire_pending_uploads(session, store, now),
         orphan_objects=sweep_orphan_objects(session, store, now),
+    )
+
+
+def reset_database(engine: Engine, store: ObjectStore, *, keep_users: bool = False) -> ResetReport:
+    """Clear application rows, queue jobs and stored files while keeping the migrated schema.
+
+    Leaves `alembic_version` intact so the database is immediately usable in an empty state.
+    When `keep_users` is true, accounts, sessions, sign-in states and the erasure ledger stay.
+    """
+    tables = (
+        (*LAB_DATA_TABLES, *QUEUE_TABLES) if keep_users else (*APPLICATION_TABLES, *QUEUE_TABLES)
+    )
+    statement = f"TRUNCATE {', '.join(tables)} RESTART IDENTITY CASCADE"
+    with engine.begin() as connection:
+        connection.execute(text(statement))
+
+    object_keys = [entry.key for entry in store.list_objects()]
+    if object_keys:
+        store.delete(object_keys)
+
+    ledger_keys: list[str] = []
+    if not keep_users:
+        ledger_keys = [entry.key for entry in store.list_ledger()]
+        if ledger_keys:
+            store.delete(ledger_keys)
+
+    if isinstance(store, LocalObjectStore) and store.root.is_dir():
+        for child in store.root.iterdir():
+            if child.is_dir() and child.name.isdigit():
+                with contextlib.suppress(OSError):
+                    child.rmdir()
+        if not keep_users:
+            with contextlib.suppress(OSError):
+                (store.root / LEDGER_PREFIX).rmdir()
+
+    return ResetReport(
+        tables_cleared=len(tables),
+        objects_removed=len(object_keys),
+        ledger_entries_removed=len(ledger_keys),
+        kept_users=keep_users,
     )

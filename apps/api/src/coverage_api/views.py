@@ -5,6 +5,7 @@ from typing import Any
 from sqlmodel import Session, col
 
 from coverage_api import schemas
+from coverage_api.processing import BatchReport
 from coverage_core.coverage import Matrix
 from coverage_core.diff import DiffLine, HashImpact, MemberChange
 from coverage_core.digests import bits
@@ -13,6 +14,7 @@ from coverage_core.mutations import CATALOG
 from coverage_core.verifier import VerificationReport
 from coverage_db.admin import QueueStatus
 from coverage_db.containers import get_attachment
+from coverage_db.maintenance import MaintenanceReport
 from coverage_db.models import (
     AuditEvent,
     Container,
@@ -24,13 +26,14 @@ from coverage_db.models import (
     Verifier,
 )
 from coverage_db.quotas import QuotaLimits, Usage
-from coverage_db.runs import RunRow, status_counts, verifiers_by_id
+from coverage_db.runs import ImportPlanItem, RunRow, status_counts, verifiers_by_id
 
 
 def user_out(user: User, *, is_admin: bool) -> schemas.UserOut:
     return schemas.UserOut(
         id=user.id,
         provider=user.provider,
+        username=user.username,
         display_name=user.display_name,
         email=user.email,
         role=user.role,
@@ -238,9 +241,7 @@ def matrix_out(
     run_set: RunSet, matrix: Matrix, verifiers: dict[str, tuple[str, str]]
 ) -> schemas.MatrixOut:
     """`verifiers` maps each verifier key to its display name and version."""
-    planned = {
-        str(item["key"]): str(item["version"]) for item in run_set.plan.get("verifiers", [])
-    }
+    planned = {str(item["key"]): str(item["version"]) for item in run_set.plan.get("verifiers", [])}
     return schemas.MatrixOut(
         run_set_id=run_set.id,
         profile=schemas.ProfileOut(
@@ -328,4 +329,42 @@ def audit_event_out(event: AuditEvent) -> schemas.AuditEventOut:
         target_id=event.target_id,
         details=event.details,
         created_at=event.created_at,
+    )
+
+
+def batch_out(report: BatchReport) -> schemas.BatchOut:
+    return schemas.BatchOut(
+        executed=report.executed,
+        deferred_busy=report.deferred_busy,
+        skipped=report.skipped,
+        recovered=report.recovered,
+        failed_after_cut_off=report.failed_after_cut_off,
+        stopped_by_budget=report.stopped_by_budget,
+        duration_ms=report.duration_ms,
+        queued_remaining=report.queued_remaining,
+    )
+
+
+def maintenance_out(report: MaintenanceReport) -> schemas.MaintenanceOut:
+    return schemas.MaintenanceOut(
+        expired_containers=report.expired_containers,
+        deleted_accounts=report.deleted_accounts,
+        expired_sessions=report.expired_sessions,
+        expired_uploads=report.expired_uploads,
+        orphan_objects=report.orphan_objects,
+    )
+
+
+def import_plan_item_out(item: ImportPlanItem) -> schemas.ImportPlanItemOut:
+    return schemas.ImportPlanItemOut(
+        run_id=item.run_id,
+        verifier=item.verifier,
+        verifier_version=item.verifier_version,
+        profile=schemas.ProfileOut(
+            hash_algorithm=item.profile.hash_algorithm,
+            signature_form=item.profile.signature_form,
+        ),
+        recipe=item.recipe,
+        source_digest=item.source_digest,
+        mutated_digest=item.mutated_digest,
     )

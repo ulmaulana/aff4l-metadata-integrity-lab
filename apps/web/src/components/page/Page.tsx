@@ -19,7 +19,7 @@ export interface PageProps {
 /** Page frame: document title, one h1, an engraved line, then full-width rows. */
 export function Page({ title, eyebrow, description, actions, children }: PageProps) {
   return (
-    <div className="flex flex-col gap-lg">
+    <div className="flex flex-col gap-xl [&>section:last-child>[data-section-divider]]:hidden">
       <title>{`${title} · ${PRODUCT_NAME}`}</title>
       <div className="flex flex-wrap items-end justify-between gap-md">
         <div className="flex min-w-0 flex-col gap-xs">
@@ -40,21 +40,28 @@ export function Page({ title, eyebrow, description, actions, children }: PagePro
 /** A titled section of a page with an h2. */
 export function PageSection({
   title,
+  aside,
   children,
   className,
 }: {
   title: string;
+  aside?: ReactNode;
   children: ReactNode;
   className?: string;
 }) {
   const headingId = useId();
   return (
-    <section aria-labelledby={headingId} className={cn("flex flex-col gap-sm", className)}>
-      <h2 id={headingId} className="type-headline-md text-primary">
-        {title}
-      </h2>
+    <section aria-labelledby={headingId} className={cn("flex flex-col gap-md", className)}>
+      <div className="flex flex-wrap items-baseline justify-between gap-sm">
+        <h2 id={headingId} className="type-headline-md text-primary">
+          {title}
+        </h2>
+        {aside === undefined ? null : <span className="type-label-sm text-secondary">{aside}</span>}
+      </div>
       {children}
-      <EngravedDivider className="mt-sm" />
+      <div data-section-divider="" className="pt-sm">
+        <EngravedDivider />
+      </div>
     </section>
   );
 }
@@ -80,8 +87,8 @@ export function DemoNotice() {
       role="note"
       className="border-l-2 border-l-primary bg-on-primary px-md py-sm type-body-sm text-primary"
     >
-      <strong className="type-label-md">Demonstration data.</strong> A read-only run set built from
-      the bundled sample files. It is not research output from your own containers.
+      <strong className="type-label-md">Demonstration data.</strong> The matrix below is a read-only
+      run set built from the bundled sample files, not research output from your own containers.
     </p>
   );
 }
