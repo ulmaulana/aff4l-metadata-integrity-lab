@@ -224,17 +224,8 @@ test("inspector: digest grid, checks, members, Turtle source and download", asyn
       },
     },
   });
-  await page.route("**/api/storage/local/e2e-download-token", (route) =>
-    route.fulfill({
-      status: 200,
-      headers: {
-        "Content-Type": "application/zip",
-        "Content-Disposition": 'attachment; filename="container-12-abababababab.aff4l"',
-      },
-      body: "fixture download, not a container",
-    }),
-  );
-
+  // The download itself is an <a download> click, which page.route cannot see; the
+  // preview's guard (e2e-api-guard.mjs) answers /api/storage/local/e2e-download-* with a fixture.
   await page.goto("/containers/12");
   await expect(page.getByRole("heading", { level: 1, name: "reference-a.aff4l" })).toBeVisible();
   await expect(page.getByRole("note")).toContainText("Do not upload real case evidence.");

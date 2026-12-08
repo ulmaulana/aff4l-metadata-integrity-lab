@@ -4,6 +4,7 @@
  * the api's error format instead of a proxy error.
  */
 import { expect, type Locator, type Page } from "@playwright/test";
+import { UNMOCKED_API_HEADER } from "../../e2e-api-guard.mjs";
 
 /**
  * GET /api/me for a signed-in user (a fixture account, not a real one). The sidebar asks
@@ -71,7 +72,10 @@ export async function mockApi(page: Page, routes: Record<string, MockAnswer>) {
   return seen;
 }
 
-/** Collects console errors (CSP violations among them), page errors and requests to other origins. */
+/**
+ * Collects console errors (CSP violations among them), page errors, requests to other
+ * origins and /api answers that came from the preview server instead of a mock.
+ */
 export function watchProblems(page: Page, baseURL: string | undefined): string[] {
   const origin = new URL(baseURL ?? "http://127.0.0.1").origin;
   const problems: string[] = [];
@@ -81,6 +85,11 @@ export function watchProblems(page: Page, baseURL: string | undefined): string[]
   page.on("pageerror", (error) => problems.push(`page error: ${error.message}`));
   page.on("request", (request) => {
     if (new URL(request.url()).origin !== origin) problems.push(`external: ${request.url()}`);
+  });
+  page.on("response", (response) => {
+    if (response.headers()[UNMOCKED_API_HEADER] !== undefined) {
+      problems.push(`unmocked api call: ${response.request().method()} ${response.url()}`);
+    }
   });
   return problems;
 }

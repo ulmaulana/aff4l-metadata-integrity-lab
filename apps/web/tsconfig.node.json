@@ -25,6 +25,7 @@
     "vite.config.ts",
     "playwright.config.ts",
     "security-headers.mjs",
+    "e2e-api-guard.mjs",
     "node-env.d.ts",
     "tests/e2e"
   ]

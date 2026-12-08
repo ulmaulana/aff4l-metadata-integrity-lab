@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { PROBE_HEADER, UNMOCKED_API_HEADER } from "../../e2e-api-guard.mjs";
 import { securityHeaders } from "../../security-headers.mjs";
 import { mockApi } from "./helpers";
 
@@ -159,6 +160,7 @@ for (const [path, title] of [
 }
 
 test("the skip link moves focus to the content", async ({ page }) => {
+  await mockApi(page, VISITOR);
   await page.goto("/runs");
   await page.keyboard.press("Tab");
   await page.keyboard.press("Enter");
@@ -166,6 +168,7 @@ test("the skip link moves focus to the content", async ({ page }) => {
 });
 
 test("type uses the width axis of the self-hosted fonts", async ({ page }) => {
+  await mockApi(page, VISITOR);
   await page.goto("/method");
   const heading = page.getByRole("heading", { level: 1 });
   await expect(heading).toBeVisible();
@@ -193,6 +196,7 @@ test("type uses the width axis of the self-hosted fonts", async ({ page }) => {
 
 test("state changes take 120 ms and are instant with reduced motion", async ({ browser }) => {
   const normal = await browser.newPage();
+  await mockApi(normal, VISITOR);
   await normal.goto("/");
   const link = normal.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Runs" });
   expect(await link.evaluate((element) => getComputedStyle(element).transitionDuration)).toBe(
@@ -201,6 +205,7 @@ test("state changes take 120 ms and are instant with reduced motion", async ({ b
   await normal.close();
 
   const reduced = await browser.newPage({ reducedMotion: "reduce" });
+  await mockApi(reduced, VISITOR);
   await reduced.goto("/");
   const reducedLink = reduced
     .getByRole("navigation", { name: "Main" })
@@ -226,6 +231,18 @@ test("every response carries the headers from security-headers.mjs", async ({ re
     }
   }
 });
+
+test("the e2e preview has no api: an unmocked /api call is answered by the guard, not proxied", async ({
+  request,
+}) => {
+  // The probe header keeps this deliberate call out of the count that the
+  // global teardown turns into a failure.
+  const response = await request.get("/api/me", { headers: { [PROBE_HEADER]: "1" } });
+  expect(response.status()).toBe(404);
+  expect(response.headers()[UNMOCKED_API_HEADER]).toBe("1");
+  expect(await response.json()).toMatchObject({ error: { code: "not_found" } });
+});
+
 test("the checked segment stays visible in forced colors", async ({ browser }) => {
   const page = await browser.newPage({ forcedColors: "active" });
   await mockApi(page, VISITOR);

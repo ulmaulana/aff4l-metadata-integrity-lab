@@ -27,6 +27,8 @@ export default defineConfig({
   forbidOnly: true,
   retries: 0,
   reporter: [["list"]],
+  // Fails the run when any /api request reached the preview server.
+  globalTeardown: "./tests/e2e/global-teardown.ts",
   use: {
     baseURL: origin,
     trace: "retain-on-failure",
@@ -38,6 +40,10 @@ export default defineConfig({
     command: `pnpm exec vite build --outDir ${buildDir} && pnpm exec vite preview --outDir ${buildDir} --host 127.0.0.1 --port ${port} --strictPort --bypass-lock`,
     url: origin,
     reuseExistingServer: false,
+    // The preview gets no api proxy (vite.config.ts), so the suite cannot reach
+    // a real api even when one runs on this machine. COVERAGE_E2E_PORT is read
+    // again by the global teardown.
+    env: { COVERAGE_E2E_BLOCK_API: "1", COVERAGE_E2E_PORT: port },
     timeout: 180_000,
   },
 });
