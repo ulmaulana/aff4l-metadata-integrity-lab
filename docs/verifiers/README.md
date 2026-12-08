@@ -67,5 +67,6 @@ has been recorded: the tool's version as it reports it, the container used,
 the exact command or the manual steps, and the verifier's output (or a
 screenshot for manual verifiers), for every row that is not `unknown`. Record
 the test in the verifier's document with its date. As of 2026-11-27 no direct
-test has been run for any third-party verifier, so all three tables are
-unconfirmed.
+test has been run for any third-party verifier. On 2026-12-02 aff4-forensic
+0.1.2 was confirmed by direct test (`aff4-forensic-0.1.2.md`, "Direct test
+log"; `confirmed = true`). The factum-rs and Gemino tables are unconfirmed.

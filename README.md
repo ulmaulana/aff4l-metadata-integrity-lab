@@ -144,7 +144,7 @@ cargo test --manifest-path tools/aff4-forensic-harness/Cargo.toml --locked
 - `docs/DESIGN.md`: visual design tokens and component guidelines
 - `docs/research-notes.md`: AFF4-L specification notes and mutation analysis
 - `docs/test-protocol.md`: experimental protocol (`M1` to `M12`)
-- `docs/adr/`: architecture decision records (`0001` to `0007`)
+- `docs/adr/`: architecture decision records (`0001` to `0008`)
 - `docs/operations/windows-demo.md`: local Windows setup and presentation runbook
 - `docs/operations/deployment.md`: Vercel and Supabase production deployment
 - `docs/operations/backup-and-restore.md`: backup and restore procedures

@@ -48,8 +48,8 @@ Rules that follow:
    the restore drill use the session pooler (port 5432). The lab's tables and
    the Procrastinate queue live in the `coverage` schema, which is not in the
    Data API's exposed schemas, and the lab connects with its own role.
-4. **Secrets.** The database URL, the Storage service key, the OAuth client
-   secrets and the internal-endpoint secret are Vercel environment variables
+4. **Secrets.** The database URL, the Storage service key and the
+   internal-endpoint secret are Vercel environment variables
    of the api function only. They are never sent to the browser and never
    passed to verifier subprocesses.
 5. **Local storage backend.** Development, tests and the Windows

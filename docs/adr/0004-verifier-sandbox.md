@@ -5,6 +5,10 @@ own Linux server, so this design is not built. It is kept because it states
 what isolation the PRD originally asked for and what the hosted design gives
 up (ADR 0006, "Accepted risk").
 
+Note, 2026-12-08: the statement below that the project does not use Docker was
+true when this ADR was written. Docker Compose has since been allowed as an
+optional local setup only (ADR 0008); it is not a verifier sandbox.
+
 ## Context
 
 PRD section 8 requires every verifier subprocess to run with an argument list,

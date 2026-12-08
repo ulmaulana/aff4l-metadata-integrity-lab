@@ -70,7 +70,9 @@ before deployment.
   each) needs paid plans: Supabase's free storage and database size are far
   smaller.
 
-This sizing rules out Redis, Kubernetes, Docker and a self-managed server.
+This sizing rules out Redis, Kubernetes, Docker as a deployment target and a
+self-managed server. Docker Compose remains only as an optional local setup
+(ADR 0008).
 Object storage is used only as Supabase Storage for container files. Moving
 beyond it needs a new architecture decision.
 
@@ -210,7 +212,7 @@ Each verifier sits behind an adapter with a declared capability table.
 | --- | --- | --- |
 | Reference verifier | Automated, in the service | Built in |
 | factum-rs 2.6.0 | Manual | From source: no headless verification path in 2.6.0 (`docs/verifiers/factum-rs-2.6.0.md`); direct test pending |
-| aff4-forensic 0.1 | Automated through a small Rust harness, run by the CLI outside the service and imported | From source: checks `aff4:ImageStream` hashes only and cannot open AFF4-L logical containers (`docs/verifiers/aff4-forensic-0.1.2.md`); direct test pending |
+| aff4-forensic 0.1 | Automated through a small Rust harness, run by the CLI outside the service and imported | Confirmed by direct test on 2026-12-02: checks `aff4:ImageStream` hashes only and cannot open AFF4-L logical containers; the harness exits 3 with `not a valid AFF4 image: no aff4:ImageStream found in metadata` on the CMS and raw reference baselines (`docs/verifiers/aff4-forensic-0.1.2.md`) |
 | Gemino 2.11.0 | Manual | Graphical tool for macOS and Windows; uses `container.hashes` in JSON |
 
 - The reference verifier runs inside the service. The aff4-forensic harness
@@ -319,7 +321,8 @@ CLI (Linux, CI)  -- aff4-forensic harness runs --> manifests imported by the own
     the `coverage` schema, which the Supabase Data API does not expose.
 - Runs execute inside the api function without host isolation; ADR 0006
   records this accepted risk and its mitigations.
-- Docker is not used in development, the demonstration, CI or production.
+- Docker is not used in CI, the demonstration or production. Docker Compose is
+  an optional local development setup (ADR 0008).
 
 ### Tech stack (versions checked 2026-11-27)
 
@@ -446,8 +449,9 @@ These are unknown today and must be settled by direct testing, not assumed.
 
 - Whether factum-rs 2.6.0 can verify a container without its graphical
   interface, and what it prints.
-- Which protections each third-party verifier implements for the draft
-  (its capability table).
+- Which protections factum-rs 2.6.0 and Gemino 2.11.0 implement for the
+  draft (their capability tables). The aff4-forensic 0.1.2 table was confirmed
+  by direct test on 2026-12-02.
 - Behaviour of `openssl cms -verify` on OpenSSL 4; it has been tried on
   OpenSSL 3.0 only.
 - Whether official v1.0 reference images have been published. On 2026-11-14
@@ -471,7 +475,9 @@ Settled on 2026-11-27:
 - The development machine has OpenSSL 3.0.18 from Anaconda and PostgreSQL
   17 installed natively. It has no Rust toolchain, so the aff4-forensic
   harness is built with cargo in CI.
-- Docker is not used (decision of 2026-11-27).
+- Docker is not used in CI, the demonstration or production (decision of
+  2026-11-27). Docker Compose is allowed as an optional local setup (decision
+  of 2026-12-08, ADR 0008).
 - Hosting is Vercel plus Supabase only, with no self-managed server; the
   course presentation runs on Windows (ADR 0005).
 - Newer verifier releases exist (factum-rs 2.8.0, aff4-forensic 0.2.0). The

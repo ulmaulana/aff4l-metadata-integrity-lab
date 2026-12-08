@@ -17,8 +17,10 @@ This is a complete product, not a prototype. Do not propose an MVP, a reduced
 version or a "simple first pass". Every feature in `docs/PRD.md` ships to
 production standard: tested, typed, secured and documented.
 
-An "evidence container" here is an AFF4-L ZIP archive. The project does not
-use Docker anywhere: not in development, CI or production.
+An "evidence container" here is an AFF4-L ZIP archive. Docker Compose is an
+optional way to run the lab locally (`docker-compose.yml`, `infra/docker/`,
+`docs/adr/0008-optional-docker-compose.md`). It is never required and is not
+used in CI, in production or for the Windows presentation.
 
 ## Language
 
@@ -45,7 +47,8 @@ packages/
 tools/
   aff4-forensic-harness/   Small Rust binary wrapping the aff4-forensic crate
 infra/        Vercel and Supabase configuration, backup and CI scripts,
-              Windows presentation scripts
+              Windows presentation scripts, docker/ (optional local setup)
+docker-compose.yml, .dockerignore   Optional local setup (ADR 0008)
 docs/         PRD.md, DESIGN.md, research notes, test protocol, ADRs
 .github/
   workflows/  ci.yml (calls infra/ci/ci.sh) and backup.yml (nightly dump)
@@ -99,8 +102,12 @@ Rust crate serde_json for the harness. The Anybody and Martian Mono fonts are
 kept in the repository as OFL files, not installed as packages.
 
 Do not upgrade TypeScript to 7: typescript-eslint 8 accepts TypeScript below
-6.1 only. Do not add Docker, Redis, Celery, Kubernetes, an ORM other than
-SQLModel or a second UI kit. Ask before adding any dependency not listed here.
+6.1 only. Do not add Redis, Celery, Kubernetes, an ORM other than SQLModel or
+a second UI kit. Docker is allowed only as the optional local setup in
+`docker-compose.yml` and `infra/docker/`: do not use it in CI, in production or
+for the presentation, and do not add container images, registries or
+orchestration beyond that setup. Ask before adding any dependency not listed
+here.
 
 npm packages are installed with `pnpm install --ignore-scripts` and the
 lockfile is checked against the malicious package denylist before any package
