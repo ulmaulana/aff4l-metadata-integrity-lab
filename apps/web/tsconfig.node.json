@@ -6,7 +6,7 @@
     "module": "ESNext",
     "moduleResolution": "bundler",
     "moduleDetection": "force",
-    "types": [],
+    "types": ["node"],
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true,
@@ -26,7 +26,6 @@
     "playwright.config.ts",
     "security-headers.mjs",
     "e2e-api-guard.mjs",
-    "node-env.d.ts",
     "tests/e2e"
   ]
 }

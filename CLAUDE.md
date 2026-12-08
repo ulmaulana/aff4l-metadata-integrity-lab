@@ -95,7 +95,7 @@ pnpm 10.19 and Python 3.13.
 
 Approved additions (2026-11-27): httpx; openapi-typescript (generates
 `packages/api-types`), @tailwindcss/vite, @vitejs/plugin-react, @types/react,
-@types/react-dom, @eslint/js, eslint-plugin-react-hooks, globals, the shadcn/ui
+@types/react-dom, @types/node, @eslint/js, eslint-plugin-react-hooks, globals, the shadcn/ui
 runtime (radix-ui, class-variance-authority, clsx, tailwind-merge),
 @testing-library/react, jsdom, @google/design.md (the `designmd` command); the
 Rust crate serde_json for the harness. The Anybody and Martian Mono fonts are
