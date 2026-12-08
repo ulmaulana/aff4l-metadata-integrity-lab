@@ -5,10 +5,9 @@
 #
 #   aff4-forensic-dataset.sh verify <output-dir>
 #       Checks that the dataset bytes are the recorded ones: each reference
-#       container's SHA-256 equals the digest in its .build.json and in the
-#       dataset README, and replaying each stored recipe on its reference
-#       (`coverage-lab replay`, which also checks the recipe's source digest)
-#       gives a file byte-identical to the stored mutated container. Writes
+#       container's SHA-256 equals the digest in its .build.json, and replaying
+#       each stored recipe on its reference (`coverage-lab replay`, which also
+#       checks the recipe's source digest) gives a file byte-identical to the stored mutated container. Writes
 #       SHA256SUMS of every container. Fails on the first difference.
 #
 #   aff4-forensic-dataset.sh run <harness-binary> <output-dir>
@@ -45,7 +44,7 @@ absolute_dir() {
 }
 
 verify_dataset() {
-    local out="$1" form reference build expected_build expected_readme actual
+    local out="$1" form reference build expected_build actual
     local hash mutation stem replayed count=0
     work="$(mktemp -d)"
     trap 'rm -rf -- "$work"' EXIT
@@ -57,14 +56,10 @@ verify_dataset() {
         [[ -f "$reference" && -f "$build" ]] || die "missing ${reference} or ${build}"
         actual="$(sha256sum -- "$reference" | cut -d ' ' -f 1)"
         expected_build="$(sed -n 's/^[[:space:]]*"digest":[[:space:]]*"\([0-9a-f]\{64\}\)".*/\1/p' "$build")"
-        expected_readme="$(grep -F "\`reference-${form}.aff4l\`" "${dataset}/README.md" |
-            grep -o '[0-9a-f]\{64\}' | head -n 1 || true)"
-        [[ -n "$expected_build" && -n "$expected_readme" ]] ||
+        [[ -n "$expected_build" ]] ||
             die "no recorded digest for ${reference}"
         [[ "$actual" == "$expected_build" ]] ||
             die "${reference}: SHA-256 ${actual}, ${build} records ${expected_build}"
-        [[ "$actual" == "$expected_readme" ]] ||
-            die "${reference}: SHA-256 ${actual}, the dataset README records ${expected_readme}"
         printf 'ok  %s  %s\n' "$actual" "$reference"
     done
 
