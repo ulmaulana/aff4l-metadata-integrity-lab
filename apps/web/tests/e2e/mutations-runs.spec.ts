@@ -8,6 +8,7 @@ import {
   SIGNED_IN_ME,
   chooseFile,
   expectFitsAt360,
+  expectUsableWidth,
   mockApi,
   signIn,
   watchProblems,
@@ -333,6 +334,7 @@ test("/mutations: choose a mutation and a field, run it and see its runs", async
   const fields = page.getByRole("region", { name: "Fields of information.turtle" });
   await expect(fields).toContainText("http://aff4.org/Schema#originalFileName");
   await fields.getByRole("radio").check();
+  await expectUsableWidth(page.getByLabel("New value"));
   await page.getByLabel("New value").fill("changed.txt");
   await page.getByRole("checkbox", { name: "factum-rs 2.6.0" }).check();
   await page.getByRole("button", { name: "Run mutation" }).click();
@@ -497,6 +499,7 @@ test("/runs: a run's manifest, then a manual result with its screenshot", async 
   const verdict = page.getByRole("group", { name: "Verdict shown by the verifier" });
   await verdict.getByText("Valid", { exact: true }).click();
   await expect(verdict.getByRole("radio", { name: "Valid", exact: true })).toBeChecked();
+  await expectUsableWidth(page.getByLabel("Verifier version shown"));
   await page.getByLabel("Verifier version shown").fill("2.6.0");
   await chooseFile(page, "Screenshot or log", "screen.png", 2048);
   await page.getByRole("button", { name: "Record result" }).click();

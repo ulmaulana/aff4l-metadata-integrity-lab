@@ -213,7 +213,7 @@ export function CreateRunSetForm({ onCreated }: CreateRunSetFormProps) {
         verifier runs once on each mutated container. Mutations that do not apply to a source are
         skipped and listed with the run set.
       </p>
-      <form noValidate onSubmit={onSubmit} className="flex max-w-3xl flex-col gap-lg">
+      <form noValidate onSubmit={onSubmit} className="flex max-w-192 flex-col gap-lg">
         {problemList.length === 0 ? null : (
           <div role="alert" className="flex flex-col gap-xs">
             <p className="type-body-md text-primary">The run set was not created:</p>

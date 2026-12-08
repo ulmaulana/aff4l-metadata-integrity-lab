@@ -88,13 +88,13 @@ describe("AppShell sidebar", () => {
     expect(divider?.nextElementSibling).toBe(accountNav());
   });
 
-  it("shows Method and Sign in to visitors", () => {
+  it("shows Method, Sign in and Create account to visitors", () => {
     renderShell("/");
     expect(
       within(accountNav())
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Method", "Sign in"]);
+    ).toEqual(["Method", "Sign in", "Create account"]);
   });
 
   it("shows Account and Admin to a signed-in admin", () => {

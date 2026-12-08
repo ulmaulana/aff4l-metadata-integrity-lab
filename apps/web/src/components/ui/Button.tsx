@@ -14,9 +14,10 @@ const buttonVariants = cva(
       variant: {
         /** Ink rectangle with paper text. DESIGN.md: one per screen. */
         primary:
-          "bg-primary text-on-primary hover:bg-secondary disabled:bg-ash disabled:text-secondary",
+          "bg-primary text-on-primary not-disabled:hover:bg-secondary disabled:bg-ash disabled:text-secondary",
         /** Paper rectangle with ink text. */
-        secondary: "bg-on-primary text-primary hover:bg-hairline-light disabled:text-secondary",
+        secondary:
+          "bg-on-primary text-primary not-disabled:hover:bg-hairline-light disabled:text-secondary",
       },
     },
     defaultVariants: { variant: "secondary" },

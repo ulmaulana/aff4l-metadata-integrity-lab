@@ -3,7 +3,7 @@
  * test answers its /api calls with page.route (mockApi); an unanswered call is a 404 in
  * the api's error format instead of a proxy error.
  */
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 /**
  * GET /api/me for a signed-in user (a fixture account, not a real one). The sidebar asks
@@ -14,10 +14,8 @@ export const SIGNED_IN_ME = {
     signed_in: true,
     user: {
       id: 1,
-      provider: "github",
+      username: "fixture",
       display_name: "Fixture Researcher",
-      email: null,
-      role: "user",
       is_admin: false,
       suspended: false,
       created_at: "2026-11-01T08:00:00Z",
@@ -85,6 +83,14 @@ export function watchProblems(page: Page, baseURL: string | undefined): string[]
     if (new URL(request.url()).origin !== origin) problems.push(`external: ${request.url()}`);
   });
   return problems;
+}
+
+/**
+ * Guards against a form squeezed to min-content (a width token that resolves to a
+ * spacing value, for example): the input keeps at least `min` CSS pixels.
+ */
+export async function expectUsableWidth(input: Locator, min = 240) {
+  expect((await input.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(min);
 }
 
 export async function expectFitsAt360(page: Page) {

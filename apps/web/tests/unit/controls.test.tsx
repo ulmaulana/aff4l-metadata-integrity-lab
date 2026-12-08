@@ -44,6 +44,23 @@ describe("Button", () => {
     expect(link.className).toContain("bg-primary");
     expect(link.getAttribute("href")).toBe("/runs");
   });
+
+  it("changes on hover only while it can be pressed", () => {
+    render(
+      <>
+        <Button variant="primary" disabled>
+          Sign in
+        </Button>
+        <Button disabled>Export CSV</Button>
+      </>,
+    );
+    // A disabled button keeps its ash fill under the pointer instead of looking pressable.
+    for (const name of ["Sign in", "Export CSV"]) {
+      const classes = screen.getByRole("button", { name }).className.split(" ");
+      expect(classes.filter((value) => value.startsWith("hover:"))).toEqual([]);
+      expect(classes.some((value) => value.startsWith("not-disabled:hover:"))).toBe(true);
+    }
+  });
 });
 
 describe("IconButton", () => {

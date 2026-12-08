@@ -75,7 +75,7 @@ export function SessionGate({
     return (
       <EmptyState
         title="This page is for the project admin only."
-        description="Your account has no admin role. The admin role is granted in the server's configuration."
+        description="Your account has no admin role. The project owner grants the admin role from the command line."
       />
     );
   }

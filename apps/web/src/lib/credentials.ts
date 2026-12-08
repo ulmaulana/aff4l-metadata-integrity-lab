@@ -6,6 +6,7 @@
  * round trip. Nothing here keeps, logs or sends a password.
  */
 import { ApiError, MissingCsrfTokenError, NetworkError } from "../api/client";
+import { formatTimestamp } from "./time";
 
 export const USERNAME_MIN = 3;
 export const USERNAME_MAX = 32;
@@ -75,28 +76,62 @@ export type CredentialField =
 export interface CredentialError {
   field: CredentialField;
   message: string;
+  /**
+   * When a 429 paused the form: the instant (epoch milliseconds) from which it
+   * may be sent again, from Retry-After. The form stays disabled until then.
+   */
+  pausedUntil?: number;
+}
+
+/** "in 45 seconds" or "in 3 minutes", from a wait in seconds. */
+function waitPhrase(seconds: number): string {
+  if (seconds < 60) {
+    const whole = Math.max(1, Math.ceil(seconds));
+    return `in ${String(whole)} ${whole === 1 ? "second" : "seconds"}`;
+  }
+  const minutes = Math.ceil(seconds / 60);
+  return `in ${String(minutes)} ${minutes === 1 ? "minute" : "minutes"}`;
 }
 
 /** "Try again in 45 seconds." or "Try again in 3 minutes.", from Retry-After in seconds. */
 export function waitSentence(seconds: number | null): string {
-  if (seconds === null) return "Try again later.";
-  if (seconds < 60) {
-    const whole = Math.max(1, Math.ceil(seconds));
-    return `Try again in ${String(whole)} ${whole === 1 ? "second" : "seconds"}.`;
-  }
-  const minutes = Math.ceil(seconds / 60);
-  return `Try again in ${String(minutes)} ${minutes === 1 ? "minute" : "minutes"}.`;
+  return seconds === null ? "Try again later." : `Try again ${waitPhrase(seconds)}.`;
 }
 
 /** Which form failed; the same code can mean a different field in each. */
 export type CredentialStep = "register" | "sign-in" | "change-password";
+
+/** What a 429 `too_many_attempts` pauses, as the api names it in its message. */
+const PAUSED_STEP: Readonly<Record<CredentialStep, string>> = {
+  "sign-in": "Sign-in paused",
+  register: "Registration paused",
+  "change-password": "Password changes paused",
+};
+
+/**
+ * A 429 placed at the form level: what was paused, how long to wait and the
+ * instant the pause ends (YYYY-MM-DD HH:MM:SS UTC), from Retry-After.
+ */
+function paused(lead: string, seconds: number | null, now: number): CredentialError {
+  if (seconds === null) return { field: "form", message: `${lead} Try again later.` };
+  const until = now + Math.max(1, Math.ceil(seconds)) * 1000;
+  return {
+    field: "form",
+    message: `${lead} Try again ${waitPhrase(seconds)}, after ${formatTimestamp(new Date(until).toISOString())}.`,
+    pausedUntil: until,
+  };
+}
 
 /**
  * The message and field for an error from POST /api/auth/register,
  * POST /api/auth/login or POST /api/account/password. Codes the api documents
  * get a plain sentence; anything else falls back to the api's own message.
  */
-export function credentialError(error: unknown, step: CredentialStep): CredentialError {
+export function credentialError(
+  error: unknown,
+  step: CredentialStep,
+  now: number = Date.now(),
+): CredentialError {
   const passwordField: CredentialField = step === "change-password" ? "newPassword" : "password";
   if (error instanceof MissingCsrfTokenError) {
     return {
@@ -131,10 +166,13 @@ export function credentialError(error: unknown, step: CredentialStep): Credentia
         message: "The username or the password is not correct.",
       };
     case "too_many_attempts":
-      return {
-        field: "form",
-        message: `Too many attempts. ${waitSentence(error.retryAfterSeconds)}`,
-      };
+      return paused(`${PAUSED_STEP[step]}: too many attempts.`, error.retryAfterSeconds, now);
+    case "rate_limited":
+      return paused(
+        "Too many requests from this address in one minute.",
+        error.retryAfterSeconds,
+        now,
+      );
     case "invalid_request":
       return {
         field: "form",

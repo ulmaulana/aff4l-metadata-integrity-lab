@@ -193,16 +193,41 @@ describe("credentialError", () => {
     expect(placed.message).not.toContain("API says");
   });
 
-  it("says how long to wait after too many attempts, from Retry-After", () => {
-    for (const step of ["register", "sign-in", "change-password"] as const) {
-      expect(credentialError(apiError(429, "too_many_attempts", "600"), step)).toEqual({
-        field: "form",
-        message: "Too many attempts. Try again in 10 minutes.",
-      });
-    }
-    expect(credentialError(apiError(429, "too_many_attempts"), "sign-in").message).toBe(
-      "Too many attempts. Try again later.",
+  it("names the paused step, the wait and the time it ends, from Retry-After", () => {
+    const now = Date.parse("2026-12-08T14:00:00Z");
+    const until = now + 600_000;
+    expect(credentialError(apiError(429, "too_many_attempts", "600"), "sign-in", now)).toEqual({
+      field: "form",
+      message:
+        "Sign-in paused: too many attempts. Try again in 10 minutes, after 2026-12-08 14:10:00 UTC.",
+      pausedUntil: until,
+    });
+    expect(credentialError(apiError(429, "too_many_attempts", "45"), "register", now)).toEqual({
+      field: "form",
+      message:
+        "Registration paused: too many attempts. Try again in 45 seconds, after 2026-12-08 14:00:45 UTC.",
+      pausedUntil: now + 45_000,
+    });
+    expect(
+      credentialError(apiError(429, "too_many_attempts", "60"), "change-password", now).message,
+    ).toBe(
+      "Password changes paused: too many attempts. Try again in 1 minute, after 2026-12-08 14:01:00 UTC.",
     );
+    // Without Retry-After there is no end to show, and nothing is held disabled.
+    expect(credentialError(apiError(429, "too_many_attempts"), "sign-in", now)).toEqual({
+      field: "form",
+      message: "Sign-in paused: too many attempts. Try again later.",
+    });
+  });
+
+  it("pauses on the address-wide rate limit too", () => {
+    const now = Date.parse("2026-12-08T14:00:00Z");
+    expect(credentialError(apiError(429, "rate_limited", "30"), "sign-in", now)).toEqual({
+      field: "form",
+      message:
+        "Too many requests from this address in one minute. Try again in 30 seconds, after 2026-12-08 14:00:30 UTC.",
+      pausedUntil: now + 30_000,
+    });
   });
 
   it("names a missing cookie, an unreachable lab and an unknown code", () => {
@@ -286,7 +311,6 @@ describe("SignInForm", () => {
 
   it.each([
     [401, "invalid_credentials", undefined, "The username or the password is not correct."],
-    [429, "too_many_attempts", "120", "Too many attempts. Try again in 2 minutes."],
     [403, "csrf_failed", undefined, "The request check failed. Reload the page and try again."],
     [403, "origin_mismatch", undefined, "came from another site"],
     [422, "invalid_request", undefined, "could not read the form"],
@@ -298,6 +322,100 @@ describe("SignInForm", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     expect((await screen.findByRole("alert")).textContent).toContain(text);
     expect(router.state.location.pathname).toBe("/sign-in");
+  });
+});
+
+describe("SignInForm pauses and suspended accounts", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("holds the form paused until Retry-After has passed, then lets it be sent again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: Date.parse("2026-12-08T14:00:00Z") });
+    answer({ "POST /api/auth/login": errorAnswer(429, "too_many_attempts", "120") });
+    renderWithProviders(<SignInForm next="/containers" />, { path: "/sign-in" });
+    type("Username", "ada");
+    type("Password", PASSWORD);
+    const button = screen.getByRole<HTMLButtonElement>("button", { name: "Sign in" });
+    fireEvent.click(button);
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Sign-in paused: too many attempts. Try again in 2 minutes, after 2026-12-08 14:02:00 UTC.",
+    );
+    expect(button.disabled).toBe(true);
+    // The password is never part of what the form shows.
+    expect(document.body.textContent).not.toContain(PASSWORD);
+
+    await vi.advanceTimersByTimeAsync(119_000);
+    expect(button.disabled).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await waitFor(() => {
+      expect(button.disabled).toBe(false);
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("after the pause, the next answer replaces the pause message", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let attempt = 0;
+    answer({
+      "POST /api/auth/login": () => {
+        attempt += 1;
+        return attempt === 1
+          ? errorAnswer(429, "too_many_attempts", "1")()
+          : errorAnswer(401, "invalid_credentials")();
+      },
+    });
+    renderWithProviders(<SignInForm next="/containers" />, { path: "/sign-in" });
+    type("Username", "ada");
+    type("Password", PASSWORD);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Sign-in paused");
+    await vi.advanceTimersByTimeAsync(1_500);
+    const button = screen.getByRole<HTMLButtonElement>("button", { name: "Sign in" });
+    await waitFor(() => {
+      expect(button.disabled).toBe(false);
+    });
+    fireEvent.click(button);
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toBe(
+        "The username or the password is not correct.",
+      );
+    });
+  });
+
+  it("stays paused through a Retry-After longer than a browser timer can wait", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: Date.parse("2026-12-08T14:00:00Z") });
+    // 30 days: more than the 2^31 - 1 ms a setTimeout holds before it fires at once.
+    answer({ "POST /api/auth/login": errorAnswer(429, "too_many_attempts", "2592000") });
+    renderWithProviders(<SignInForm next="/containers" />, { path: "/sign-in" });
+    type("Username", "ada");
+    type("Password", PASSWORD);
+    const button = screen.getByRole<HTMLButtonElement>("button", { name: "Sign in" });
+    fireEvent.click(button);
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "after 2027-01-07 14:00:00 UTC.",
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(button.disabled).toBe(true);
+    await vi.advanceTimersByTimeAsync(29 * 24 * 3600 * 1000);
+    expect(button.disabled).toBe(true);
+    await vi.advanceTimersByTimeAsync(24 * 3600 * 1000);
+    await waitFor(() => {
+      expect(button.disabled).toBe(false);
+    });
+  });
+
+  it("takes a suspended account to its account page instead of next", async () => {
+    answer({
+      "POST /api/auth/login": { signed_in: true, user: { ...user, suspended: true } },
+    });
+    const { router } = renderWithProviders(<SignInForm next="/runs" />, { path: "/sign-in" });
+    type("Username", "ada");
+    type("Password", PASSWORD);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/account");
+    });
   });
 });
 
@@ -416,7 +534,7 @@ describe("RegisterForm", () => {
   });
 
   it.each([
-    [429, "too_many_attempts", "30", "Too many attempts. Try again in 30 seconds."],
+    [429, "too_many_attempts", "30", "Registration paused: too many attempts. Try again in 30"],
     [403, "csrf_failed", undefined, "The request check failed."],
     [403, "origin_mismatch", undefined, "came from another site"],
     [422, "invalid_request", undefined, "could not read the form"],
@@ -499,7 +617,7 @@ describe("ChangePasswordForm", () => {
   });
 
   it.each([
-    [429, "too_many_attempts", "240", "Too many attempts. Try again in 4 minutes."],
+    [429, "too_many_attempts", "240", "Password changes paused: too many attempts. Try again in 4"],
     [401, "sign_in_required", undefined, "Your session has ended. Sign in again."],
     [403, "csrf_failed", undefined, "The request check failed."],
     [403, "account_suspended", undefined, "This account is suspended"],
@@ -513,8 +631,11 @@ describe("ChangePasswordForm", () => {
 
 describe("the auth panel on /sign-in and /register", () => {
   /** Both pages in one router, so the segments can switch between them. */
-  function renderAuth(path: string) {
+  function renderAuth(path: string, cachedMe?: { me: MeOut; ageMs: number }) {
     const client = testQueryClient();
+    if (cachedMe !== undefined) {
+      client.setQueryData(["me"], cachedMe.me, { updatedAt: Date.now() - cachedMe.ageMs });
+    }
     const router = createMemoryRouter(
       [
         { path: "/sign-in", element: <SignInPage /> },
@@ -597,11 +718,81 @@ describe("the auth panel on /sign-in and /register", () => {
     });
   });
 
+  /**
+   * GET /api/me as the server answers it, signed in once a sign-in or registration
+   * succeeded, and as slowly as a network: the page renders the new session
+   * before the session check that follows the sign-in returns.
+   */
+  const slowSession = (session: () => MeOut) => () =>
+    new Promise<Response>((resolve) => {
+      setTimeout(() => {
+        resolve(json(session()));
+      }, 30);
+    });
+
+  it("goes on to next after the session changes, instead of replacing the form", async () => {
+    let session: MeOut = visitor;
+    answer({
+      "GET /api/me": slowSession(() => session),
+      "POST /api/auth/login": () => {
+        session = signedIn;
+        return json(signedIn);
+      },
+    });
+    const { router, client } = renderAuth("/sign-in?next=%2Fdiff");
+    await screen.findByRole("form", { name: "Sign in" });
+    type("Username", "ada");
+    type("Password", PASSWORD);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/diff");
+    });
+    expect(client.getQueryData(["me"])).toEqual(signedIn);
+    expect(screen.queryByText(/You are signed in as/)).toBeNull();
+  });
+
+  it("goes on to next after creating an account, with the session already changed", async () => {
+    let session: MeOut = visitor;
+    answer({
+      "GET /api/me": slowSession(() => session),
+      "POST /api/auth/register": () => {
+        session = signedIn;
+        return json(signedIn, 201);
+      },
+    });
+    const { router } = renderAuth("/register");
+    await screen.findByRole("form", { name: "Create account" });
+    type("Username", "ada");
+    type("Password", PASSWORD);
+    type("Confirm password", PASSWORD);
+    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/containers");
+    });
+    expect(screen.queryByText(/You are signed in as/)).toBeNull();
+  });
+
   it("tells a signed-in user where to continue instead of showing the panel", async () => {
     answer({ "GET /api/me": signedIn });
     renderAuth("/register");
     expect(await screen.findByText("You are signed in as Ada Researcher.")).toBeDefined();
     expect(screen.getByRole("link", { name: "Continue" }).getAttribute("href")).toBe("/containers");
     expect(screen.queryByRole("region", { name: "Sign in or create an account" })).toBeNull();
+  });
+
+  it("decides on the session check made on arrival, not on an old cached answer", async () => {
+    // Signed in from another tab: this tab still holds an old "signed out" answer.
+    answer({ "GET /api/me": slowSession(() => signedIn) });
+    renderAuth("/sign-in", { me: visitor, ageMs: 60_000 });
+    expect(await screen.findByText("You are signed in as Ada Researcher.")).toBeDefined();
+    expect(screen.queryByRole("form", { name: "Sign in" })).toBeNull();
+    expect(calls()).toEqual(["GET /api/me"]);
+  });
+
+  it("uses a fresh cached answer at once, without asking again", async () => {
+    answer({ "GET /api/me": signedIn });
+    renderAuth("/sign-in", { me: visitor, ageMs: 0 });
+    expect(await screen.findByRole("form", { name: "Sign in" })).toBeDefined();
+    expect(calls()).toEqual([]);
   });
 });

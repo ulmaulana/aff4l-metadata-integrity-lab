@@ -82,6 +82,15 @@ describe("DESIGN.md rules in the web sources", () => {
     expect(filesMatching(/Anybody|Martian Mono|font-family/i, components)).toEqual([]);
   });
 
+  it("never sizes with Tailwind's container widths, which theme-base.css removes", () => {
+    // Without --container-*, max-w-md resolves to the 16px spacing token (a squeezed
+    // form) and max-w-3xl generates no rule at all. Widths use the 4px scale instead.
+    expect(
+      filesMatching(/\b(?:max-w|min-w)-(?:xs|sm|md|lg|xl|xxl|\d+xl|prose|screen-[a-z\d]+)\b/),
+    ).toEqual([]);
+    expect(filesMatching(/\b(?:w|basis)-(?:3xs|2xs|\d+xl|prose)\b/)).toEqual([]);
+  });
+
   it("writes labels in sentence case, never in all caps", () => {
     expect(filesMatching(/\buppercase\b/)).toEqual([]);
   });

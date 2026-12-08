@@ -30,10 +30,8 @@ function meAs(isAdmin: boolean) {
     signed_in: true,
     user: {
       id: 1,
-      provider: "github",
+      username: isAdmin ? "owner" : "ada",
       display_name: isAdmin ? "Owner" : "Ada Researcher",
-      email: null,
-      role: isAdmin ? "admin" : "user",
       is_admin: isAdmin,
       suspended: false,
       created_at: "2026-11-01T08:00:00Z",
@@ -182,13 +180,6 @@ const demo = {
   run_set: runSet(1, "Demonstration run set", { finished: 2 }, true),
 };
 
-const providers = {
-  providers: [
-    { provider: "github", display_name: "GitHub", login_path: "/api/auth/github/login" },
-    { provider: "google", display_name: "Google", login_path: "/api/auth/google/login" },
-  ],
-};
-
 /** What every page may ask while a visitor browses the public pages. */
 const publicApi: Routes = {
   "GET /api/me": { json: visitor },
@@ -197,7 +188,6 @@ const publicApi: Routes = {
   "GET /api/demo/runs/31": { json: { ...run31, run_set_id: 1 } },
   [`GET /api/catalog?${MATRIX_QUERY}`]: { json: catalog },
   "GET /api/verifiers": { json: verifiers },
-  "GET /api/auth/providers": { json: providers },
 };
 
 /** The checks every page shell passes (as tests/e2e/pages.spec.ts does for the others). */
@@ -276,24 +266,17 @@ test("/ shows the demonstration run set to a visitor and opens a run below the m
   expect(problems).toEqual([]);
 });
 
-test("/sign-in offers GitHub and Google through the API login routes", async ({
-  page,
-  baseURL,
-}) => {
+test("/sign-in opens the auth panel from the sidebar", async ({ page, baseURL }) => {
   const problems = watchProblems(page, baseURL);
   await mockApi(page, publicApi);
   await page.goto("/method");
   await page.getByRole("banner").getByRole("link", { name: "Sign in", exact: true }).click();
   await expect(page).toHaveURL(/\/sign-in\?hash=sha256$/);
   await expectShell(page, "Sign in");
-  await expect(page.getByRole("link", { name: "Sign in with GitHub" })).toHaveAttribute(
-    "href",
-    "/api/auth/github/login?next=%2Fcoverage",
-  );
-  await expect(page.getByRole("link", { name: "Sign in with Google" })).toHaveAttribute(
-    "href",
-    "/api/auth/google/login?next=%2Fcoverage",
-  );
+  const panel = page.getByRole("region", { name: "Sign in or create an account" });
+  await expect(panel.getByRole("form", { name: "Sign in" })).toBeVisible();
+  await expect(panel.getByRole("radio", { name: "Sign in" })).toBeChecked();
+  await expect(page.getByText(/GitHub|Google/)).toHaveCount(0);
   await expectFits(page, "Sign in");
   expect(problems).toEqual([]);
 });
@@ -657,6 +640,7 @@ test("/admin shows queue and adapter health, accounts and the audit log", async 
   const event = (id: number) => ({
     id,
     actor_id: 5,
+    actor_username: "bea",
     action: "export",
     target_type: "run_set",
     target_id: "3",
@@ -690,7 +674,7 @@ test("/admin shows queue and adapter health, accounts and the audit log", async 
       json: {
         items: [
           {
-            user: { ...meAs(false).user, id: 5, display_name: "Bea Examiner" },
+            user: { ...meAs(false).user, id: 5, username: "bea", display_name: "Bea Examiner" },
             usage: {
               storage_bytes: 0,
               storage_reserved_bytes: 0,
@@ -702,6 +686,7 @@ test("/admin shows queue and adapter health, accounts and the audit log", async 
               pending_runs: 0,
             },
             deletion_pending: false,
+            password_set: true,
           },
         ],
         total: 1,
@@ -725,6 +710,12 @@ test("/admin shows queue and adapter health, accounts and the audit log", async 
   await expect(page.getByText("OpenSSL 3.0.18 30 Sep 2025")).toBeVisible();
   await expect(page.getByText("No failed jobs.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Suspend account of Bea Examiner" })).toBeVisible();
+  await expect(page.getByRole("list", { name: "Accounts" })).toContainText(
+    "Account 5 · bea · Password set",
+  );
+  await expect(page.getByRole("table", { name: "Audit events, newest first" })).toContainText(
+    "bea (account 5)",
+  );
   await expect(page.getByText("Events 1–50 of 60")).toBeVisible();
   await page.getByRole("button", { name: "Show next page" }).last().click();
   await expect(page.getByText("Events 51–60 of 60")).toBeVisible();

@@ -4,6 +4,7 @@ import {
   SIGNED_IN_ME,
   chooseFile,
   expectFitsAt360,
+  expectUsableWidth,
   mockApi,
   signIn,
   watchProblems,
@@ -148,6 +149,7 @@ test("containers page: list, upload through the signed URL, build", async ({ pag
     .getByText("Build a reference container")
     .click();
   await expect(page.getByText("report.txt")).toBeVisible();
+  await expectUsableWidth(page.getByLabel("Name (optional)"));
   await page.getByLabel("Name (optional)").fill("reference-b");
   await page.getByRole("button", { name: "Build container" }).click();
   await expect(page.getByRole("link", { name: "reference-b" })).toHaveAttribute(

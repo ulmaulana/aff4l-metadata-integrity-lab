@@ -243,6 +243,8 @@ describe("AdminPage", () => {
       { path: "/admin" },
     );
     expect(await screen.findByText("This page is for the project admin only.")).toBeDefined();
+    // ADR 0007: the role comes from `manage set-admin`, not from a server setting.
+    expect(screen.getByText(/grants the admin role from the command line/)).toBeDefined();
     expect(calls()).toEqual(["GET /api/me"]);
   });
 

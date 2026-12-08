@@ -1,6 +1,6 @@
-import { useState, type ReactNode, type SubmitEvent } from "react";
+import { useEffect, useState, type ReactNode, type SubmitEvent } from "react";
 import { useNavigate } from "react-router";
-import { useChangePassword, useRegister, useSignIn } from "../../api/account";
+import { useChangePassword, useRegister, useSignIn, type MeOut } from "../../api/account";
 import {
   DISPLAY_NAME_RULE,
   PASSWORD_RULE,
@@ -9,6 +9,7 @@ import {
   displayNameProblem,
   newPasswordProblem,
   usernameProblem,
+  type CredentialError,
   type CredentialField,
 } from "../../lib/credentials";
 import { Button } from "../ui/Button";
@@ -24,6 +25,52 @@ function isClean(errors: Record<string, string | undefined>): boolean {
 /** Only the errors that are set, so `error` is never passed as undefined. */
 function errorProp(message: string | undefined): { error?: string } {
   return message === undefined ? {} : { error: message };
+}
+
+/** The longest delay setTimeout holds; a longer one fires at once. */
+const MAX_TIMER_DELAY = 2_147_483_647;
+
+/**
+ * A pause after a 429 (too many attempts): its message stays at the form and
+ * the submit button stays disabled until Retry-After has passed; then both
+ * clear on their own.
+ */
+function usePause() {
+  const [pause, setPause] = useState<{ until: number; message: string } | null>(null);
+  useEffect(() => {
+    if (pause === null) return;
+    const timer = window.setTimeout(
+      () => {
+        // A wait longer than one timer, or a timer that fired early: wait again.
+        setPause(Date.now() < pause.until ? { ...pause } : null);
+      },
+      Math.min(MAX_TIMER_DELAY, Math.max(0, pause.until - Date.now())),
+    );
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [pause]);
+  return {
+    paused: pause !== null,
+    message: pause?.message,
+    /** Places an error: a paused one starts the pause, any other ends it. */
+    place(placed: CredentialError): CredentialError | null {
+      if (placed.pausedUntil === undefined) {
+        setPause(null);
+        return placed;
+      }
+      setPause({ until: placed.pausedUntil, message: placed.message });
+      return null;
+    },
+  };
+}
+
+/**
+ * Where to go after signing in: a suspended account can only read its account
+ * page and sign out, so it goes there instead of `next`.
+ */
+function afterSignIn(me: MeOut, next: string): string {
+  return me.user?.suspended === true ? "/account" : next;
 }
 
 /** A form-level error (wrong credentials, too many attempts, a refused request). */
@@ -76,6 +123,7 @@ export interface CredentialFormProps {
 export function SignInForm({ next }: CredentialFormProps) {
   const navigate = useNavigate();
   const signIn = useSignIn();
+  const pause = usePause();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [errors, setErrors] = useState<FieldErrors<"username" | "password">>({});
@@ -90,13 +138,13 @@ export function SignInForm({ next }: CredentialFormProps) {
     signIn.mutate(
       { username: username.trim(), password },
       {
-        onSuccess: () => {
+        onSuccess: (me) => {
           setPassword("");
-          void navigate(next, { replace: true });
+          void navigate(afterSignIn(me, next), { replace: true });
         },
         onError: (error) => {
-          const placed = credentialError(error, "sign-in");
-          setErrors({ [placed.field]: placed.message });
+          const placed = pause.place(credentialError(error, "sign-in"));
+          setErrors(placed === null ? {} : { [placed.field]: placed.message });
         },
         // The variables hold the passwords: drop them once the answer is read.
         onSettled: () => {
@@ -129,9 +177,9 @@ export function SignInForm({ next }: CredentialFormProps) {
           setPassword(event.currentTarget.value);
         }}
       />
-      <FormError message={errors.form} />
+      <FormError message={errors.form ?? pause.message} />
       <div>
-        <Button type="submit" variant="primary" disabled={signIn.isPending}>
+        <Button type="submit" variant="primary" disabled={signIn.isPending || pause.paused}>
           Sign in
         </Button>
       </div>
@@ -150,6 +198,7 @@ type RegisterField = "username" | "password" | "confirmPassword" | "displayName"
 export function RegisterForm({ next }: CredentialFormProps) {
   const navigate = useNavigate();
   const register = useRegister();
+  const pause = usePause();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -182,8 +231,8 @@ export function RegisterForm({ next }: CredentialFormProps) {
           void navigate(next, { replace: true });
         },
         onError: (error) => {
-          const placed = credentialError(error, "register");
-          setErrors({ [placed.field]: placed.message });
+          const placed = pause.place(credentialError(error, "register"));
+          setErrors(placed === null ? {} : { [placed.field]: placed.message });
         },
         // The variables hold the passwords: drop them once the answer is read.
         onSettled: () => {
@@ -240,9 +289,9 @@ export function RegisterForm({ next }: CredentialFormProps) {
           setDisplayName(event.currentTarget.value);
         }}
       />
-      <FormError message={errors.form} />
+      <FormError message={errors.form ?? pause.message} />
       <div>
-        <Button type="submit" variant="primary" disabled={register.isPending}>
+        <Button type="submit" variant="primary" disabled={register.isPending || pause.paused}>
           Create account
         </Button>
       </div>
@@ -260,6 +309,7 @@ type ChangeField = Extract<CredentialField, "currentPassword" | "newPassword"> |
 /** Change the password from the account page; every other session ends. */
 export function ChangePasswordForm({ username }: { username: string }) {
   const change = useChangePassword();
+  const pause = usePause();
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -289,8 +339,8 @@ export function ChangePasswordForm({ username }: { username: string }) {
           );
         },
         onError: (error) => {
-          const placed = credentialError(error, "change-password");
-          setErrors({ [placed.field]: placed.message });
+          const placed = pause.place(credentialError(error, "change-password"));
+          setErrors(placed === null ? {} : { [placed.field]: placed.message });
         },
         // The variables hold the passwords: drop them once the answer is read.
         onSettled: () => {
@@ -339,9 +389,9 @@ export function ChangePasswordForm({ username }: { username: string }) {
           setConfirmPassword(event.currentTarget.value);
         }}
       />
-      <FormError message={errors.form} />
+      <FormError message={errors.form ?? pause.message} />
       <div>
-        <Button type="submit" disabled={change.isPending}>
+        <Button type="submit" disabled={change.isPending || pause.paused}>
           Change password
         </Button>
       </div>

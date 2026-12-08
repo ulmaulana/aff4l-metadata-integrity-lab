@@ -290,6 +290,25 @@ const authOptions = [
 ] as const satisfies readonly { value: AuthMode; label: string }[];
 
 /**
+ * Whether the visitor was already signed in when the session first became
+ * known on this page: null while it is unknown. Decided once, so a sign-in or
+ * registration from this page keeps its form mounted until the form itself
+ * has moved on to `next` (replacing the form the moment the session changes
+ * would drop the form's own success handling). An old cached answer is not
+ * enough: the decision waits for the session check made on arrival.
+ */
+function useArrivedSignedIn(): boolean | null {
+  const me = useMe();
+  const [arrived, setArrived] = useState<boolean | null>(null);
+  const signedIn = signedInUser(me.data) !== null;
+  // Adopted during render instead of in an effect; an unreadable session counts as a visitor.
+  if (arrived === null && !me.isPending && !me.isFetching) setArrived(signedIn);
+  // Signed out meanwhile (another tab): the forms come back.
+  if (arrived === true && !me.isPending && !signedIn) setArrived(false);
+  return arrived;
+}
+
+/**
  * One paper panel for both ways in (PRD F1, ADR 0007): a two-segment control
  * switches between the sign-in and the registration form in place. Each
  * segment has its own address (/sign-in, /register); switching changes the
@@ -301,6 +320,7 @@ function AuthPage({ mode }: { mode: AuthMode }) {
   const next = useNextPath();
   const me = useMe();
   const user = signedInUser(me.data);
+  const arrivedSignedIn = useArrivedSignedIn();
   const signingIn = mode === "sign-in";
 
   return (
@@ -308,9 +328,11 @@ function AuthPage({ mode }: { mode: AuthMode }) {
       title={signingIn ? "Sign in" : "Create account"}
       description="An account holds your own containers, mutations and runs. The lab stores your username, your display name and a one-way hash of your password; no email address."
     >
-      {me.isPending ? <LoadingState label="Checking your session." /> : null}
-      {user === null ? null : <AlreadySignedIn user={user} next={next} />}
-      {me.isPending || user !== null ? null : (
+      {arrivedSignedIn === null ? <LoadingState label="Checking your session." /> : null}
+      {arrivedSignedIn === true && user !== null ? (
+        <AlreadySignedIn user={user} next={next} />
+      ) : null}
+      {arrivedSignedIn !== false ? null : (
         <div className="flex flex-col items-start gap-md">
           <section
             aria-label="Sign in or create an account"
@@ -323,7 +345,7 @@ function AuthPage({ mode }: { mode: AuthMode }) {
               onValueChange={(value) => {
                 void navigate({ pathname: AUTH_PATHS[value], search: location.search });
               }}
-              className="border border-graphite"
+              className="self-start border border-graphite"
             />
             {signingIn ? <SignInForm next={next} /> : <RegisterForm next={next} />}
           </section>

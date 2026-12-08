@@ -116,7 +116,7 @@ test("below 1024px a menu bar opens the navigation as a drawer that pushes the c
   ]);
   await expect(
     page.getByRole("navigation", { name: "Account and method" }).getByRole("link"),
-  ).toHaveText(["Method", "Sign in"]);
+  ).toHaveText(["Method", "Sign in", "Create account"]);
   // Pushed down, not covered.
   await expect.poll(async () => (await heading.boundingBox())?.y ?? 0).toBeGreaterThan(closedTop);
 
