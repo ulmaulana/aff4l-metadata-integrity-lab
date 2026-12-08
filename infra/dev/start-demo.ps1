@@ -47,6 +47,18 @@
 .PARAMETER SkipSetup
     Start the processes without the sync, install, migrate, seed and build steps.
 
+.PARAMETER Clean
+    Offline mode only. After the migrations (or at once with -SkipSetup), empty
+    the database and the stored files (manage reset-db) instead of seeding the
+    demonstration run set, so the application opens empty. Asks no question:
+    use it deliberately.
+
+.PARAMETER KeepUsers
+    With -Clean only: keep the accounts (sessions end).
+
+.PARAMETER NoSeed
+    Skip seeding the demonstration run set during setup, without clearing.
+
 .PARAMETER OpenBrowser
     Open http://localhost:4173 when everything is up.
 
@@ -55,6 +67,9 @@
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File infra\dev\start-demo.ps1
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File infra\dev\start-demo.ps1 -Clean -KeepUsers
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File infra\dev\start-demo.ps1 -Mode Supabase
@@ -67,6 +82,9 @@ param(
     [ValidateSet('Offline', 'Supabase')] [string] $Mode = 'Offline',
     [string] $EnvFile,
     [switch] $SkipSetup,
+    [switch] $Clean,
+    [switch] $KeepUsers,
+    [switch] $NoSeed,
     [switch] $OpenBrowser,
     [switch] $Stop
 )
@@ -115,6 +133,9 @@ if ($Stop) {
     Stop-DemoProcesses
     exit 0
 }
+
+if ($KeepUsers -and -not $Clean) { Exit-WithError '-KeepUsers can only be used together with -Clean.' }
+if ($Clean -and $Mode -ne 'Offline') { Exit-WithError '-Clean works in Offline mode only; it never empties a Supabase project.' }
 
 # --- Settings file ----------------------------------------------------------------
 if (-not $EnvFile) {
@@ -301,13 +322,24 @@ try {
     # The web build reads this one; empty keeps uploads on the local origin.
     Set-RunEnvironment 'VITE_COVERAGE_STORAGE_ORIGIN' $storageOrigin
 
+    $resetArgs = @('run', '--locked', '--package', 'coverage-api', 'python', '-m', 'coverage_api.manage', 'reset-db', '--yes')
+    if ($KeepUsers) { $resetArgs += '--keep-users' }
+
     if (-not $SkipSetup) {
         Invoke-Checked 'Python dependencies' 'uv' @('sync', '--all-packages', '--locked')
         Invoke-Checked 'JavaScript dependencies (no install scripts)' 'pnpm' @('install', '--frozen-lockfile', '--ignore-scripts')
         Invoke-Checked 'npm denylist check' 'pnpm' @('deps:check')
         Invoke-Checked 'Database migrations' 'uv' @('run', '--locked', '--package', 'coverage-db', 'alembic', 'upgrade', 'head')
-        Invoke-Checked 'Public demo run set' 'uv' @('run', '--locked', '--package', 'coverage-api', 'python', '-m', 'coverage_api.manage', 'seed-demo')
+        if ($Clean) {
+            Invoke-Checked 'Resetting the database to an empty state' 'uv' $resetArgs
+        }
+        elseif (-not $NoSeed) {
+            Invoke-Checked 'Public demo run set' 'uv' @('run', '--locked', '--package', 'coverage-api', 'python', '-m', 'coverage_api.manage', 'seed-demo')
+        }
         Invoke-Checked 'Web build' 'pnpm' @('--filter', 'web', 'build')
+    }
+    elseif ($Clean) {
+        Invoke-Checked 'Resetting the database to an empty state' 'uv' $resetArgs
     }
 
     Write-Step 'Starting the api, the process loop and the web'

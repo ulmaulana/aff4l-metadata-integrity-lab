@@ -17,6 +17,12 @@
   sign-in. It asks for the password twice without echoing it; `--generate`
   instead makes a random one and prints it once. Every session of the
   account ends. A password is never accepted as a command-line argument.
+- `reset-db [--keep-users] [--seed-demo] [--yes]`: empty every table of the
+  lab's schema and the queue, restart the identities and remove the stored
+  container files, keeping the schema and the migration state. `--keep-users`
+  keeps the accounts (sessions end). It asks you to type RESET unless `--yes`
+  is given, and refuses a database or storage that is not local (local
+  development and the Windows presentation only).
 
 Each command prints one JSON object; a refused command prints one with an
 `error` code and exits with status 1. Settings come from COVERAGE_* variables.
@@ -59,6 +65,7 @@ from coverage_db.credentials import (
 from coverage_db.enums import AuditAction
 from coverage_db.maintenance import purge_deleted_accounts, run_maintenance
 from coverage_db.operations import RunSetRequest, build_and_store, create_run_set
+from coverage_db.reset import ResetRefused, reset_database
 from coverage_db.settings import get_api_settings
 from coverage_db.sharing import delete_run_set, demo_run_sets
 from coverage_db.storage import LocalObjectStore, unit_of_work
@@ -67,6 +74,8 @@ DEMO_NAME = "Demonstration: bundled sample files"
 
 Prompt = Callable[[str], str]
 """Reads a password without echoing it (getpass.getpass)."""
+
+RESET_CONFIRMATION = "RESET"
 
 
 class CommandRefused(Exception):
@@ -212,6 +221,31 @@ def reset_password(
     return result
 
 
+def reset_db(
+    context: ApiContext, *, keep_users: bool, seed: bool, confirm: Prompt | None
+) -> dict[str, Any]:
+    """Empty the local database and storage; `confirm` is None when `--yes` was given."""
+    if confirm is not None:
+        kept = "accounts are kept" if keep_users else "accounts are removed too"
+        try:
+            answer = confirm(
+                f"This empties the lab database and its stored files ({kept}).\n"
+                f"Type {RESET_CONFIRMATION} to continue: "
+            )
+        except EOFError:  # no terminal to answer from: never a yes
+            answer = ""
+        if answer.strip() != RESET_CONFIRMATION:
+            raise CommandRefused("not_confirmed", "Nothing was changed.")
+    try:
+        report = reset_database(context.engine, context.store, keep_users=keep_users)
+    except ResetRefused as refused:
+        raise CommandRefused(refused.code, str(refused)) from None
+    result = asdict(report)
+    if seed:
+        result["demo"] = seed_demo(context)
+    return result
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m coverage_api.manage")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -232,6 +266,19 @@ def _parser() -> argparse.ArgumentParser:
     reset.add_argument(
         "--generate", action="store_true", help="make a random password and print it once"
     )
+    wipe = commands.add_parser(
+        "reset-db",
+        help="empty the local database and stored files (local targets only)",
+    )
+    wipe.add_argument(
+        "--keep-users", action="store_true", help="keep the accounts; sessions are removed"
+    )
+    wipe.add_argument(
+        "--seed-demo",
+        action="store_true",
+        help="build the demonstration run set again right after the reset",
+    )
+    wipe.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     return parser
 
 
@@ -241,10 +288,16 @@ def _print(payload: dict[str, Any]) -> None:
 
 
 def run(
-    arguments: argparse.Namespace, context: ApiContext, *, prompt: Prompt = getpass.getpass
+    arguments: argparse.Namespace,
+    context: ApiContext,
+    *,
+    prompt: Prompt = getpass.getpass,
+    confirm: Prompt = input,
 ) -> int:
     if isinstance(context.store, LocalObjectStore):
         context.store.ensure_root()
+    if arguments.command == "reset-db":
+        return _run_reset(arguments, context, confirm)
     if arguments.command in {"set-admin", "reset-password"}:
         return _run_account_command(arguments, context, prompt)
     budget = context.settings.process_budget_seconds
@@ -269,6 +322,21 @@ def run(
     with Session(context.engine, expire_on_commit=False) as db:
         removed = purge_deleted_accounts(db, context.store, context.now(), context.ledger_key)
     _print({"command": "purge-deleted-accounts", "removed": removed})
+    return 0
+
+
+def _run_reset(arguments: argparse.Namespace, context: ApiContext, confirm: Prompt) -> int:
+    try:
+        result = reset_db(
+            context,
+            keep_users=arguments.keep_users,
+            seed=arguments.seed_demo,
+            confirm=None if arguments.yes else confirm,
+        )
+    except CommandRefused as refused:
+        _print({"command": "reset-db", "error": refused.code, "message": refused.message})
+        return 1
+    _print({"command": "reset-db", **result})
     return 0
 
 

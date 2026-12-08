@@ -144,6 +144,55 @@ Retention (uploads after 14 days) and account deletion (within 24 hours) run
 hourly on Vercel through `pg_cron`. Locally, run them by hand when needed:
 `uv run --package coverage-api python -m coverage_api.manage maintenance`.
 
+### Starting from an empty state: `reset-db`
+
+To empty the local database and the stored container files (a clean start for
+development or before the presentation), stop the api and the process loop
+(`start-demo.ps1 -Stop`, or Ctrl+C in the `pnpm dev` terminal) and run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File infra\dev\reset-database.ps1
+```
+
+The script reads `.env`, checks that the target is local, asks you to type
+`RESET` and then runs `manage reset-db`. It empties every table of the
+`coverage` schema and the job queue, restarts the identities and removes the
+container files from `COVERAGE_STORAGE_DIR`, including the erasure ledger. The
+schema and `alembic_version` stay, so the database is still at the migration
+head and no migration is needed afterwards. Accounts are removed too, so
+register a new account (and give it the admin role) after a full reset.
+
+| Option | Effect |
+| --- | --- |
+| `-KeepUsers` | keeps the accounts (usernames, display names, password hashes, roles) and the erasure ledger; everything else is emptied and every session ends |
+| `-SeedDemo` | builds the demonstration run set again right after the reset; the process loop then runs its queued runs |
+| `-Force` | skips the `RESET` prompt |
+| `-EnvFile <path>` | another settings file instead of `.env` |
+
+The same command without the script (the prompt appears unless `--yes` is
+given):
+
+```powershell
+uv run --package coverage-api python -m coverage_api.manage reset-db --keep-users --seed-demo
+```
+
+`start-demo.ps1` has matching switches for a clean start: `-Clean` empties
+the database and the files after the migrations (or at once with
+`-SkipSetup`) instead of seeding the demonstration run set, `-KeepUsers`
+(only with `-Clean`) keeps the accounts, and `-NoSeed` skips the seeding
+without clearing. `-Clean` asks no question and works in Offline mode only.
+Without these switches the script behaves as before.
+
+The reset is for the local setup only. `manage reset-db` refuses a database
+whose host is not `localhost`, `127.0.0.1` or `::1` (or whose URL carries a
+`host`, `hostaddr`, `service` or `servicefile` parameter), and any storage
+backend other than the local directory. Before it changes anything it also
+checks, on the open connection, that libpq reached a loopback address and
+that the server is not a Supabase project, so it cannot empty Supabase even
+through a tunnel. It empties only the lab's schema, in one transaction, so a
+refused check or a lock timeout removes no row. It prints its counts (tables, files) and
+never the connection string, usernames or file contents.
+
 ## 4. Supabase mode
 
 Use it to test, from Windows, what the Offline mode cannot: the pooler
@@ -258,4 +307,8 @@ Run in this order, in either mode:
 | The admin page says it is for the project admin only | grant the role: `manage set-admin <username>` |
 | Signed in, but every request is anonymous | the browser dropped the Secure cookie on http; use Chrome or Edge and open `http://localhost:4173`, not `127.0.0.1` |
 | Runs stay queued | the process-loop window shows the error; it needs the same settings as the api |
+| The migrations or the api fail on a database that was migrated by the earlier teammate branch (its revision `0003_local_accounts` has the same id `0003` as our `0003`, so Alembic believes the schema is current) | `reset-db` keeps the schema, so it cannot fix this. Stop the lab, delete the old lab schema and migrate again (this removes all lab data): `& "C:\Program Files\PostgreSQL\17\bin\psql.exe" -h 127.0.0.1 -U coverage -d coverage -c "DROP SCHEMA IF EXISTS coverage CASCADE"` (it asks for the role password), then `uv run --package coverage-db alembic upgrade head`, then `reset-database.ps1 -Force` to clear the local container files |
+| `reset-db` says the database is not on this machine, or the storage is not the local directory | by design: `COVERAGE_DATABASE_URL` must point at `localhost` or `127.0.0.1` and `COVERAGE_STORAGE_BACKEND` must be `local`; a remote or Supabase target is never reset |
+| `reset-db` says the lab schema does not exist yet | the database was never migrated: run `uv run --package coverage-db alembic upgrade head` first |
+| `reset-db` fails with a lock timeout | the api or the process loop still holds the tables: stop them first (`start-demo.ps1 -Stop`) and run it again |
 | The process loop does not stop cleanly | Procrastinate cannot shut down gracefully on Windows; `-Stop` ends the process tree |
