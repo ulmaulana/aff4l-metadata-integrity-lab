@@ -1,0 +1,11 @@
+# Every crate comes from the "vendor" directory of the factum 2.6.0 vendored
+# source release (the release's own .cargo/config.toml is not read from here).
+# Nothing is fetched from crates.io.
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "factum-src/factum-2.6.0-vendored-source/vendor"
+
+[net]
+offline = true

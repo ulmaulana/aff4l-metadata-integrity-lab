@@ -1,0 +1,131 @@
+# factum-rs 2.6.0 and Gemino 2.11.0 on the report dataset (docs/report/dataset)
+# through their library-path harnesses, on demand only. ADR 0010: each harness
+# calls, unmodified, the routine the tool's GUI invokes for container
+# verification; the GUI itself is not run, and these results are recorded under
+# their own verifier keys (factum-rs-library, gemino-library), never as the
+# manual factum-rs and gemino results.
+#
+# Two independent jobs. Each checks the dataset bytes first (reference digests,
+# byte-identical replay of every stored recipe), builds its harness from the
+# pinned upstream source, runs the 48 stored mutated containers
+# (`coverage-lab run --recipes`) and uploads the CLI's own exports as one
+# artifact. No database, no OpenSSL, no secrets.
+#
+# Third-party actions are pinned to the same full commit SHAs as
+# aff4-forensic-dataset.yml (checkout, setup-uv, upload-artifact).
+
+name: Library-path harnesses dataset
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: library-harness-dataset
+  cancel-in-progress: false
+
+jobs:
+  factum:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv 0.11.21
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.11.21"
+          enable-cache: false
+
+      - name: Install Python 3.13 and the CLI
+        run: |
+          set -euo pipefail
+          uv python install 3.13
+          uv sync --locked --package coverage-cli
+
+      - name: Verify the dataset bytes
+        run: bash infra/ci/aff4-forensic-dataset.sh verify "$RUNNER_TEMP/factum-rs-library-results"
+
+      - name: rustup (minimal profile)
+        run: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/rustup-init" \
+              https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init
+            curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/rustup-init.sha256" \
+              https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init.sha256
+            (cd "$RUNNER_TEMP" && sha256sum --check --strict rustup-init.sha256)
+            chmod 0755 "$RUNNER_TEMP/rustup-init"
+            "$RUNNER_TEMP/rustup-init" -y --no-modify-path --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+          fi
+
+      - name: Install the Rust toolchain of the harness
+        working-directory: tools/factum-harness
+        run: |
+          set -euo pipefail
+          source ../../infra/ci/lib.sh
+          channel="$(toolchain_channel rust-toolchain.toml)"
+          [[ -n "$channel" ]] || die "no channel in rust-toolchain.toml"
+          rustup toolchain install "$channel" --profile minimal
+
+      - name: Build and test the factum harness from the pinned source release
+        run: bash infra/ci/library-harness-dataset.sh build-factum
+
+      - name: Run factum on the 48 dataset containers
+        run: |
+          bash infra/ci/library-harness-dataset.sh run factum-rs-library \
+            tools/factum-harness/target/release/factum-harness "$RUNNER_TEMP/factum-rs-library-results"
+
+      - name: Upload the results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: factum-rs-library-dataset-results
+          path: ${{ runner.temp }}/factum-rs-library-results
+          if-no-files-found: error
+          retention-days: 90
+
+  gemino:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv 0.11.21
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.11.21"
+          enable-cache: false
+
+      - name: Install Python 3.13 and the CLI
+        run: |
+          set -euo pipefail
+          uv python install 3.13
+          uv sync --locked --package coverage-cli
+
+      - name: Verify the dataset bytes
+        run: bash infra/ci/aff4-forensic-dataset.sh verify "$RUNNER_TEMP/gemino-library-results"
+
+      - name: Build the Gemino environment and test the harness
+        run: bash infra/ci/library-harness-dataset.sh build-gemino "$RUNNER_TEMP/gemino-work"
+
+      - name: Run Gemino on the 48 dataset containers
+        run: |
+          bash infra/ci/library-harness-dataset.sh run gemino-library \
+            "$RUNNER_TEMP/gemino-work/gemino-harness" "$RUNNER_TEMP/gemino-library-results"
+
+      - name: Upload the results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gemino-library-dataset-results
+          path: ${{ runner.temp }}/gemino-library-results
+          if-no-files-found: error
+          retention-days: 90

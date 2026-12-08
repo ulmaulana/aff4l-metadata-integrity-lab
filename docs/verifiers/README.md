@@ -8,6 +8,11 @@ version's capability table:
 | factum-rs | 2.6.0 | manual | [factum-rs-2.6.0.md](factum-rs-2.6.0.md) | `packages/core/src/coverage_core/capabilities/factum-rs-2.6.0.toml` |
 | aff4-forensic | 0.1.2 | automated (through `tools/aff4-forensic-harness`) | [aff4-forensic-0.1.2.md](aff4-forensic-0.1.2.md) | `packages/core/src/coverage_core/capabilities/aff4-forensic-0.1.2.toml` |
 | Gemino | 2.11.0 | manual | [gemino-2.11.0.md](gemino-2.11.0.md) | `packages/core/src/coverage_core/capabilities/gemino-2.11.0.toml` |
+| factum-rs (library path) | 2.6.0 | automated (through `tools/factum-harness`) | [factum-rs-2.6.0.md](factum-rs-2.6.0.md#library-path-harness) | `packages/core/src/coverage_core/capabilities/factum-rs-library-2.6.0.toml` |
+| Gemino (library path) | 2.11.0 | automated (through `tools/gemino-harness`) | [gemino-2.11.0.md](gemino-2.11.0.md#library-path-harness) | `packages/core/src/coverage_core/capabilities/gemino-library-2.11.0.toml` |
+
+The two "library path" rows measure the routine a tool's GUI calls, not the GUI,
+and are separate verifiers from the manual rows (ADR 0010).
 
 Third-party verifiers are objects under test. They are never patched, forked
 or wrapped in a way that changes their verdict (`CLAUDE.md`, domain rules).

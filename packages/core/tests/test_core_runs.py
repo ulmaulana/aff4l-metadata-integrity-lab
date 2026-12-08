@@ -120,7 +120,14 @@ def test_outcome_serialization_and_truncation() -> None:
 
 def test_registry_and_health() -> None:
     adapters = registry()
-    assert list(adapters) == ["reference", "factum-rs", "aff4-forensic", "gemino"]
+    assert list(adapters) == [
+        "reference",
+        "factum-rs",
+        "aff4-forensic",
+        "gemino",
+        "factum-rs-library",
+        "gemino-library",
+    ]
     health = adapters["reference"].health()
     assert isinstance(health, AdapterHealth)
     assert adapters["reference"].capabilities.verifier == "reference"

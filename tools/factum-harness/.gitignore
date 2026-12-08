@@ -1,0 +1,3 @@
+# The extracted factum release and build output; both are recreated by CI.
+/factum-src/
+/target/

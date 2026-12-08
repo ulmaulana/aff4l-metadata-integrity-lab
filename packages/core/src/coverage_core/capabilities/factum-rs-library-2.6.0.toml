@@ -1,0 +1,20 @@
+# Capability table of factum-rs 2.6.0 measured through the library path
+# (tools/factum-harness, ADR 0010): the same routine as the GUI's Verify
+# Container..., so the same protections as factum-rs-2.6.0.toml, with the same
+# evidence (docs/verifiers/factum-rs-2.6.0.md). confirmed stays false until a
+# harness run on the report dataset has been compared with the source reading.
+verifier = "factum-rs-library"
+display_name = "factum-rs (library path)"
+version = "2.6.0"
+mode = "automated"
+confirmed = false
+source = "docs/verifiers/factum-rs-2.6.0.md"
+
+[protections]
+"primary_hash.sha256" = "supported"
+"primary_hash.sha512" = "supported"
+"secondary_hash.sha256" = "supported"
+"secondary_hash.sha512" = "supported"
+"signature.cms" = "not_supported"
+"signature.raw" = "not_supported"
+"stream_hash" = "supported"

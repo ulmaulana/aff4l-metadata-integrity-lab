@@ -1,0 +1,50 @@
+# Python 3.13 environment of the Gemino harness, installed into a throwaway
+# virtual environment by infra/ci/library-harness-dataset.sh. It is never added
+# to the workspace pyproject.toml or uv.lock.
+#
+# Gemino 2.11.0 pins only its framework versions (requirements/base.txt at tag
+# v2.11.0: setuptools<82, PySide6 6.10.*, puremagic 1.30, pillow 12.0.*, and the
+# pyaff4 fork commit below); the other pyaff4 dependencies float. These are the
+# versions the harness was developed against. pycryptodome is held at 3.23.0
+# because pycryptodome 4.x removed Crypto.Util.py3compat, which pycryptoplus
+# (a pyaff4 dependency) imports, so Gemino's own build breaks on it.
+# Install order: pybindgen and setuptools first, then this file with
+# --no-build-isolation (fastchunking and aff4-snappy are built from source).
+setuptools==81.0.0
+pybindgen==0.22.1
+PySide6==6.10.3
+puremagic==1.30
+pillow==12.0.0
+future==1.0.0
+aff4-snappy @ git+https://github.com/aff4/aff4-snappy@88aba3a3fe4b3f9c20bcfeb5b4c1935c801760bb
+rdflib[sparql]==4.2.2
+intervaltree==3.2.1
+pyyaml==6.0.4
+tzlocal==2.1
+html5lib==1.0.1
+python-dateutil==2.8.0
+fastchunking==0.0.3
+hexdump==3.3
+pynacl==1.6.2
+pycryptodome==3.23.0
+pycryptoplus==0.0.1
+aes-keywrap==17.12.1
+passlib==1.9.6
+cryptography==51.0.1
+expiringdict==1.2.2
+lz4==4.4.5
+pyaff4 @ git+https://github.com/fservida/pyaff4@b28f5a2ccd3504145e10a0d4901cd2daf2211fb4
+# Transitive dependencies, pinned to the versions of the development run so
+# that nothing floats.
+PySide6-Essentials==6.10.3
+PySide6-Addons==6.10.3
+shiboken6==6.10.3
+SPARQLWrapper==1.8.5
+isodate==0.7.2
+pyparsing==3.3.3
+six==1.17.0
+sortedcontainers==2.4.0
+webencodings==0.6.1
+pytz==2026.6
+cffi==2.1.1
+pycparser==3.12

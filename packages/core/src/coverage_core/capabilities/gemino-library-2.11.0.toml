@@ -1,0 +1,21 @@
+# Capability table of Gemino 2.11.0 measured through the library path
+# (tools/gemino-harness, ADR 0010): the same routines as the GUI's Tools ->
+# Verify AFF4-L Container, so the same protections as gemino-2.11.0.toml, with
+# the same evidence (docs/verifiers/gemino-2.11.0.md). confirmed stays false
+# until a harness run on the report dataset has been compared with the source
+# reading.
+verifier = "gemino-library"
+display_name = "Gemino (library path)"
+version = "2.11.0"
+mode = "automated"
+confirmed = false
+source = "docs/verifiers/gemino-2.11.0.md"
+
+[protections]
+"primary_hash.sha256" = "not_supported"
+"primary_hash.sha512" = "not_supported"
+"secondary_hash.sha256" = "not_supported"
+"secondary_hash.sha512" = "not_supported"
+"signature.cms" = "not_supported"
+"signature.raw" = "not_supported"
+"stream_hash" = "supported"

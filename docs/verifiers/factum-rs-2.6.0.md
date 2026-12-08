@@ -260,3 +260,27 @@ itself reads (README line 64); the lab's containers carry none of those.
 4. Mapping of a WARN-only verdict: decided, valid with the warnings in the
    note (protocol step 7).
 5. Direct test of every row of the capability table (then `confirmed = true`).
+
+## Library-path harness
+
+Decision of ADR 0010. The question above, "no headless path", is answered
+differently for the library: factum's `lib` target (`Cargo.toml` `[lib]`,
+`src/lib.rs`) exports `Factum::verify_container_file`, the one routine the GUI
+worker calls (`src/gui/workers.rs` lines 176-206), and the GUI only displays the
+returned `ContainerReport` (`src/gui/containers.rs` lines 331-420). The harness
+`tools/factum-harness` links the unmodified 2.6.0 vendored source release
+(SHA-256 `d09c534a084501a118d1dfe328d1e6e6de8b53e327750e64cd09bb2acd21a32b`,
+built without the `gui` feature), makes that call with the GUI's arguments and
+prints the report. The verdict mapping is the one of protocol step 7.
+
+- Verifier key `factum-rs-library`, table
+  `factum-rs-library-2.6.0.toml` (same protections as the GUI table).
+- Results are labelled `path = library` and are never recorded as the manual
+  `factum-rs` result. They test the routine, not the GUI.
+- Difference from the GUI: an empty temporary case database instead of the
+  examiner's; no effect on containers that are not in that database.
+- Run on demand with `.github/workflows/library-harness-dataset.yml` (job
+  `factum`); the harness is compiled in CI, not on the Windows development
+  machine (no Rust toolchain).
+- The first dispatch is also the direct test of the "Consequence for the lab's
+  containers" prediction (open question 1).

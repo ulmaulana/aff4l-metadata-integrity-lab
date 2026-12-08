@@ -1,0 +1,5 @@
+# factum 2.6.0 declares rust-version 1.95 (Cargo.toml) and edition 2024.
+[toolchain]
+channel = "1.95.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

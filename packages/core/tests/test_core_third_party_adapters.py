@@ -99,7 +99,14 @@ def _line(data: object) -> str:
 
 def test_registry_order_and_modes() -> None:
     adapters = registry()
-    assert list(adapters) == ["reference", "factum-rs", "aff4-forensic", "gemino"]
+    assert list(adapters) == [
+        "reference",
+        "factum-rs",
+        "aff4-forensic",
+        "gemino",
+        "factum-rs-library",
+        "gemino-library",
+    ]
     assert isinstance(adapters["reference"], ReferenceAdapter)
     assert isinstance(adapters["factum-rs"], FactumAdapter)
     assert isinstance(adapters["aff4-forensic"], Aff4ForensicAdapter)

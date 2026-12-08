@@ -160,3 +160,35 @@ PowerShell, `shasum -a 256 <file>` on macOS).
 3. The DFRWS article could not be read (HTTP 403 to automated access); an
    examiner should read it in a browser and add its citation if needed.
 4. Direct test of every row (then `confirmed = true`).
+
+## Library-path harness
+
+Decision of ADR 0010. In Gemino the verification is plain functions with Qt
+only for signalling. The harness `tools/gemino-harness` runs, from an unmodified
+checkout of tag v2.11.0 (commit `7f36d1a5011fb4afcddc3aa400d6c952669fa9eb`) and
+the pinned pyaff4 fork, the three routines the GUI runs for Tools -> Verify
+AFF4-L Container: `number_of_items`, `GetSummaryThread.run` and
+`VerifyThread.run` (`main_window.py` lines 121-175, `progress_window.py` lines
+151-154). Signals go to a list; no widget, event loop or display is used. The
+verdict follows the final status the progress window shows: `done` is valid,
+`error_hash` is invalid, an exception is error (protocol step 8).
+
+- Verifier key `gemino-library`, table `gemino-library-2.11.0.toml` (same
+  protections as the GUI table).
+- Results are labelled `path = library` and are never recorded as the manual
+  `gemino` result. They test the routines, not the GUI.
+- Environment: Linux, Python 3.13, a throwaway virtual environment built from
+  `tools/gemino-harness/requirements.txt` (pycryptodome held at 3.23.0, see
+  that file). Run on demand with
+  `.github/workflows/library-harness-dataset.yml` (job `gemino`).
+- Answer to open question 1, from a development run on two dataset containers
+  (a reference container and one mutated container, each with `major=2`,
+  `minor=1`): `GetSummaryThread` found 0 images and `VerifyThread` ended with
+  `done` ("Verification successful for 0 files and container metadata (if
+  existing)"). The dataset run records it for every container.
+- Consequence of the step 8 mapping: `done` is recorded as valid whatever the
+  number of files Gemino hashed, so a `stream_hash` mutation that Gemino does
+  not see is recorded as Missed, which is what the tool reported; the
+  metadata rows stay Not supported from the table. Whether `stream_hash`
+  should be `not_supported` for these containers is the owner's decision
+  (open question 1); each run keeps the file count and log in its checks.

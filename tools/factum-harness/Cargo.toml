@@ -1,0 +1,17 @@
+[package]
+name = "factum-harness"
+version = "0.1.0"
+description = "Runs the routine factum 2.6.0's Verify Container window calls on one container and prints one JSON object (AFF4-L Coverage Lab)"
+# Edition and MSRV match factum 2.6.0 (edition 2024, rust-version 1.95).
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[dependencies]
+# The unmodified 2.6.0 vendored source release, extracted by
+# infra/ci/library-harness-dataset.sh after its SHA-256 is checked
+# (d09c534a084501a118d1dfe328d1e6e6de8b53e327750e64cd09bb2acd21a32b).
+# Without the gui feature, as the release's own factum-cli build.
+factum = { path = "factum-src/factum-2.6.0-vendored-source", default-features = false }
+# Resolved from the vendored crates of that release (.cargo/config.toml).
+serde_json = "1"

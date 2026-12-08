@@ -448,7 +448,13 @@ def test_demo_run_set_is_public_read_only_and_flagged(
     assert alice.get(f"/api/run-sets/{demo_id}").status_code == 404
     assert alice.get(f"/api/run-sets/{demo_id}/import-plan").status_code == 404
     plan = admin_browser.get(f"/api/run-sets/{demo_id}/import-plan").json()
-    assert len(plan["items"]) == 48  # aff4-forensic runs wait for the CI import
+    # aff4-forensic, factum-rs-library and gemino-library runs wait for the CI import
+    assert len(plan["items"]) == 3 * 48
+    assert {item["verifier"] for item in plan["items"]} == {
+        "aff4-forensic",
+        "factum-rs-library",
+        "gemino-library",
+    }
     reseeded = seed_demo(context)
     assert reseeded["previous_removed"] == 1
     assert anonymous.get("/api/demo").json()["run_set"]["id"] == reseeded["run_set_id"]

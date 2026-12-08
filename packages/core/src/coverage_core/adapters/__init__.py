@@ -9,6 +9,7 @@ from coverage_core.adapters.base import (
 )
 from coverage_core.adapters.factum import FactumAdapter
 from coverage_core.adapters.gemino import GeminoAdapter
+from coverage_core.adapters.library_harness import FactumLibraryAdapter, GeminoLibraryAdapter
 from coverage_core.adapters.reference import ReferenceAdapter
 
 
@@ -19,6 +20,8 @@ def registry() -> dict[str, VerifierAdapter]:
         FactumAdapter(),
         Aff4ForensicAdapter(),
         GeminoAdapter(),
+        FactumLibraryAdapter(),
+        GeminoLibraryAdapter(),
     ]
     return {adapter.key: adapter for adapter in adapters}
 
@@ -28,7 +31,9 @@ __all__ = [
     "AdapterOutcome",
     "Aff4ForensicAdapter",
     "FactumAdapter",
+    "FactumLibraryAdapter",
     "GeminoAdapter",
+    "GeminoLibraryAdapter",
     "ManualAdapter",
     "ReferenceAdapter",
     "VerifierAdapter",

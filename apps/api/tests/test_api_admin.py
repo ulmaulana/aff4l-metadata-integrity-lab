@@ -55,10 +55,20 @@ def test_verifier_health_lists_adapters_capability_tables_and_openssl(
 ) -> None:
     health = admin_browser.get("/api/admin/verifiers").json()
     adapters = {item["key"]: item for item in health["adapters"]}
-    assert set(adapters) == {"reference", "aff4-forensic", "factum-rs", "gemino"}
+    assert set(adapters) == {
+        "reference",
+        "aff4-forensic",
+        "factum-rs",
+        "gemino",
+        "factum-rs-library",
+        "gemino-library",
+    }
     assert adapters["reference"]["capability_confirmed"] is True
     assert adapters["reference"]["runs_in_service"] is True
     assert adapters["aff4-forensic"]["runs_in_service"] is False  # imported from CI
+    for library_path in ("factum-rs-library", "gemino-library"):  # imported from CI (ADR 0010)
+        assert adapters[library_path]["mode"] == "automated"
+        assert adapters[library_path]["runs_in_service"] is False
     assert adapters["gemino"]["mode"] == "manual"
     assert adapters["gemino"]["runs_in_service"] is False
     assert health["openssl"]["available"] is True
