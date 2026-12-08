@@ -1,0 +1,1 @@
+{"mutation":"M1","params":{"expected_value":"reference-cms.aff4l","field_index":0,"member":"information.turtle","new_value":"reference-cms.aff4l (mutated)","predicate":"http://aff4.org/Schema#stored","subject":"aff4://5bc7485c-0612-4b52-b2a1-27c1f7da0aa8"},"source_digest":"2c2fd8e17311b0fc534462737906de8a9e97019d0a5b6f06c53c9f1b4a531617","version":1}

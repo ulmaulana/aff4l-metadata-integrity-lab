@@ -220,6 +220,23 @@ toolchain pinned to 1.87.0 in `rust-toolchain.toml`; aff4 0.2.6 uses
   in the test (an ImageStream with a matching SHA-256, one with a wrong SHA-256,
   a non-ZIP file, a ZipSegment-only AFF4-L container), plus usage and I/O errors.
 
+## Runs on the report dataset
+
+The aff4-forensic runs on the report dataset (`docs/report/dataset/`, the same
+48 mutated containers the reference verifier ran on) come from the workflow
+`.github/workflows/aff4-forensic-dataset.yml`, started by hand
+(`workflow_dispatch`) on `ubuntu-24.04`. It calls
+`infra/ci/aff4-forensic-dataset.sh`: `verify` checks the reference container
+digests and replays every stored recipe byte for byte; the harness is then
+built and tested as in CI; `run` executes
+`coverage-lab run --verifier aff4-forensic --recipes docs/report/dataset/mutated`,
+which replays each stored recipe and refuses any container that is not
+byte-identical to the stored one, so M8 and M9 use the dataset's own bytes
+rather than a fresh chain. The artifact `aff4-forensic-dataset-results` (kept
+90 days) holds `runs.json` and `runs.csv` from that one execution,
+`matrix-<hash>-<form>.txt` for the four profiles, `SHA256SUMS` of the dataset
+and `run-info.txt` (workflow run, commit, harness, rustc, runner OS, UTC date).
+
 ## Direct test log (2026-12-02)
 
 1. **Harness build and unit/integration tests (`rust:1.87-bookworm`, Rust 1.87.0):**

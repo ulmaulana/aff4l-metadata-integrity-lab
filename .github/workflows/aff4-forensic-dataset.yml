@@ -1,0 +1,88 @@
+# aff4-forensic 0.1.2 on the report dataset (docs/report/dataset), on demand
+# only. ADR 0006: the harness is a Linux binary, so the aff4-forensic column is
+# measured here with the CLI, never in the service.
+#
+# The dataset bytes are checked first (reference digests, byte-identical replay
+# of every stored recipe); then the harness is built and tested exactly as in
+# ci.yml / infra/ci/ci.sh, aff4-forensic runs on the 48 stored mutated
+# containers (`coverage-lab run --recipes`), and the CLI's own exports are
+# uploaded as one artifact. No database, no OpenSSL, no secrets.
+#
+# Third-party actions are pinned to full commit SHAs: checkout and setup-uv as
+# in ci.yml; upload-artifact resolved on 2026-12-08 from its latest release tag
+# (shown in the trailing comment).
+
+name: aff4-forensic dataset
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aff4-forensic-dataset
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv 0.11.21
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.11.21"
+          enable-cache: false
+
+      - name: Install Python 3.13 and the CLI
+        run: |
+          set -euo pipefail
+          uv python install 3.13
+          uv sync --locked --package coverage-cli
+
+      - name: Verify the dataset bytes
+        run: bash infra/ci/aff4-forensic-dataset.sh verify "$RUNNER_TEMP/aff4-forensic-dataset-results"
+
+      - name: rustup (minimal profile)
+        run: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/rustup-init" \
+              https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init
+            curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/rustup-init.sha256" \
+              https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init.sha256
+            (cd "$RUNNER_TEMP" && sha256sum --check --strict rustup-init.sha256)
+            chmod 0755 "$RUNNER_TEMP/rustup-init"
+            "$RUNNER_TEMP/rustup-init" -y --no-modify-path --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+          fi
+
+      - name: Build and test the harness
+        working-directory: tools/aff4-forensic-harness
+        run: |
+          set -euo pipefail
+          source ../../infra/ci/lib.sh
+          channel="$(toolchain_channel rust-toolchain.toml)"
+          [[ -n "$channel" ]] || die "no channel in rust-toolchain.toml"
+          rustup toolchain install "$channel" --profile minimal
+          cargo build --locked --release
+          cargo test --locked
+
+      - name: Run aff4-forensic on the 48 dataset containers
+        run: |
+          bash infra/ci/aff4-forensic-dataset.sh run \
+            tools/aff4-forensic-harness/target/release/aff4-forensic-harness "$RUNNER_TEMP/aff4-forensic-dataset-results"
+
+      - name: Upload the results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aff4-forensic-dataset-results
+          path: ${{ runner.temp }}/aff4-forensic-dataset-results
+          if-no-files-found: error
+          retention-days: 90

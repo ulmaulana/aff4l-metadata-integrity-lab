@@ -6,3 +6,6 @@ infra/** text eol=lf
 *.ttf binary
 *.aff4 binary
 *.aff4l binary
+# The report dataset is committed byte for byte: its .build.json files have
+# CRLF line endings and its recipes are canonical JSON (ADR 0001).
+docs/report/dataset/**/*.json -text

@@ -1,0 +1,15 @@
+{
+  "path": "docs\\report\\dataset\\reference\\reference-raw.aff4l",
+  "volume_arn": "aff4://75d02793-872f-4daa-910f-915bd17ddff5",
+  "digest": "779a4cb73a9c415d9122a665c9efc3cbab7033214182f0c141721ed9de359859",
+  "seed": "2c9c3e0097942b83ed2f126bae807566",
+  "created": "2026-12-08T08:50:46+00:00",
+  "hash_algorithms": [
+    "sha256",
+    "sha512"
+  ],
+  "secondary": true,
+  "signature_form": "raw",
+  "signer_generated": true,
+  "tool": "AFF4-L Coverage Lab 1.0.0"
+}

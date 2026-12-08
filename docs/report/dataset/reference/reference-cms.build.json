@@ -1,0 +1,15 @@
+{
+  "path": "docs\\report\\dataset\\reference\\reference-cms.aff4l",
+  "volume_arn": "aff4://5bc7485c-0612-4b52-b2a1-27c1f7da0aa8",
+  "digest": "2c2fd8e17311b0fc534462737906de8a9e97019d0a5b6f06c53c9f1b4a531617",
+  "seed": "9a21c882cd0018c97cc74c7665d63de0",
+  "created": "2026-12-08T08:50:45+00:00",
+  "hash_algorithms": [
+    "sha256",
+    "sha512"
+  ],
+  "secondary": true,
+  "signature_form": "cms",
+  "signer_generated": true,
+  "tool": "AFF4-L Coverage Lab 1.0.0"
+}
