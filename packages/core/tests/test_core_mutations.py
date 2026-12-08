@@ -16,6 +16,7 @@ from coverage_core.mutations import (
     expected_changes,
     mutate,
     prepare,
+    replay_stored,
 )
 from coverage_core.profile import Profile
 from coverage_core.spec import (
@@ -72,6 +73,45 @@ def test_recipe_refuses_another_source(raw_source: bytes, cms_source: bytes) -> 
     recipe = prepare(MutationRequest(MutationId.M1, PROFILES[0]), raw_source)
     with pytest.raises(MutationError, match="source digest"):
         apply(recipe, cms_source)
+
+
+def test_replay_stored_reproduces_the_stored_container(raw_source: bytes) -> None:
+    """M8 carries freshly generated material, so only its stored recipe reproduces it."""
+    stored = mutate(MutationRequest(MutationId.M8, PROFILES[0]), raw_source)
+    recipe = Recipe.from_json(stored.recipe.to_json())
+    replayed = replay_stored(recipe, raw_source, PROFILES[0], stored.data)
+    assert replayed.data == stored.data
+    assert replayed.digest == stored.digest
+    fresh = mutate(MutationRequest(MutationId.M8, PROFILES[0]), raw_source)
+    assert fresh.data != stored.data
+
+
+def test_replay_stored_refuses_a_differing_container(raw_source: bytes) -> None:
+    stored = mutate(MutationRequest(MutationId.M11, PROFILES[0]), raw_source)
+    tampered = bytearray(stored.data)
+    tampered[-1] ^= 0x01
+    with pytest.raises(MutationError, match="not byte-identical"):
+        replay_stored(stored.recipe, raw_source, PROFILES[0], bytes(tampered))
+
+
+def test_replay_stored_refuses_another_source(raw_source: bytes, cms_source: bytes) -> None:
+    stored = mutate(MutationRequest(MutationId.M1, PROFILES[0]), raw_source)
+    with pytest.raises(MutationError, match="source digest"):
+        replay_stored(stored.recipe, cms_source, PROFILES[0], stored.data)
+
+
+def test_replay_stored_checks_the_m5_profile(raw_source: bytes) -> None:
+    sha512 = Profile(HashAlgorithm.SHA512, SignatureForm.RAW)
+    sha256 = Profile(HashAlgorithm.SHA256, SignatureForm.RAW)
+    stored = mutate(MutationRequest(MutationId.M5, sha512), raw_source)
+    assert replay_stored(stored.recipe, raw_source, sha512, stored.data).data == stored.data
+    with pytest.raises(
+        MutationError, match="edits the sha512 digest, but the run profile is sha256"
+    ):
+        replay_stored(stored.recipe, raw_source, sha256, stored.data)
+    # Every other mutation is the same recipe under either hash profile.
+    m1 = mutate(MutationRequest(MutationId.M1, sha256), raw_source)
+    assert replay_stored(m1.recipe, raw_source, sha512, m1.data).data == m1.data
 
 
 def test_default_value_edit_targets_a_plain_string(raw_source: bytes) -> None:

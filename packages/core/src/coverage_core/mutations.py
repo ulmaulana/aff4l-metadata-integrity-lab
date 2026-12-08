@@ -666,6 +666,37 @@ def apply(
     return MutationResult(recipe, data, mutated, container_digest(data), changed)
 
 
+def replay_stored(
+    recipe: Recipe,
+    source_bytes: bytes,
+    profile: Profile,
+    expected: bytes,
+    *,
+    limits: ContainerLimits = DEFAULT_LIMITS,
+) -> MutationResult:
+    """Replay a stored recipe for a run under `profile` and check it against its container.
+
+    A recipe does not record the run profile; the caller supplies it. A recipe
+    that cannot belong to that profile is refused (M5 edits the digest of the
+    profile's own algorithm, see `_prepare_m5`), and so is a replay that is not
+    byte-identical to `expected`, the mutated container stored with the recipe
+    (ADR 0001). `apply` refuses a source whose digest differs from the recipe's.
+    """
+    if recipe.mutation is MutationId.M5:
+        edited = recipe.params.get("algorithm")
+        if edited != profile.hash_algorithm.value:
+            raise MutationError(
+                f"the M5 recipe edits the {edited} digest, but the run profile is "
+                f"{profile.hash_algorithm.value}"
+            )
+    result = apply(recipe, source_bytes, limits=limits)
+    if result.data != expected:
+        raise MutationError(
+            "the replayed container is not byte-identical to the stored mutated container"
+        )
+    return result
+
+
 def _changed(before: Container, after: Container) -> list[str]:
     names = list(dict.fromkeys([*before.names, *after.names]))
     return [name for name in names if before.data(name) != after.data(name)]

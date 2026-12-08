@@ -32,10 +32,12 @@ from coverage_core.mutations import (
     CATALOG,
     MutationId,
     MutationRequest,
+    MutationResult,
     Recipe,
     apply,
     editable_fields,
     prepare,
+    replay_stored,
 )
 from coverage_core.pki import KeyType, detect_form, load_signing_material
 from coverage_core.plans import execute_plan_item, read_plan
@@ -373,6 +375,38 @@ def diff(
         typer.echo(f"{marks[line.op.value]} {line.text}")
 
 
+def run_stem(source: Path, mutation: MutationId, hash_algorithm: HashAlgorithm) -> str:
+    """File stem of one mutated container and its recipe: <source stem>-<mutation>-<hash>.
+
+    `run --out-dir` writes these names and `run --recipes` reads them. A recipe
+    does not record the run profile, so with --recipes the hash profile of each
+    run is the <hash> part of the name it was read from; the signature form is
+    the source's own, as for every run.
+    """
+    return f"{source.stem}-{mutation.value}-{hash_algorithm.value}"
+
+
+def _stored_mutation(
+    directory: Path, stem: str, mutation: MutationId, source: bytes, profile: Profile
+) -> MutationResult:
+    """Replay <stem>.recipe.json and require <stem>.aff4l byte for byte."""
+    recipe_path = directory / f"{stem}.recipe.json"
+    container_path = directory / f"{stem}.aff4l"
+    for path in (recipe_path, container_path):
+        if not path.is_file():
+            raise _fail(f"{path} is missing")
+    try:
+        recipe = Recipe.from_json(_read(recipe_path).decode("utf-8"))
+    except (CoverageError, UnicodeDecodeError) as error:
+        raise _fail(f"{recipe_path} is not a recipe: {error}") from error
+    if recipe.mutation is not mutation:
+        raise _fail(f"{recipe_path} holds a {recipe.mutation.value} recipe, not {mutation.value}")
+    try:
+        return replay_stored(recipe, source, profile, _read(container_path))
+    except CoverageError as error:
+        raise _fail(f"{recipe_path}: {error} ({container_path})") from error
+
+
 @app.command()
 def run(
     sources: Annotated[list[Path], typer.Argument(help="Source containers.")],
@@ -396,8 +430,26 @@ def run(
     out_dir: Annotated[
         Path | None, typer.Option(help="Also write mutated containers and recipes here.")
     ] = None,
+    recipes: Annotated[
+        Path | None,
+        typer.Option(
+            help="Replay the recipes stored here (as --out-dir writes them) instead of "
+            "preparing new mutations; each must reproduce its stored container byte for byte."
+        ),
+    ] = None,
+    csv_output: Annotated[
+        Path | None, typer.Option(help="Also write the runs as CSV here.")
+    ] = None,
 ) -> None:
-    """Run mutations against automated verifiers and export every manifest."""
+    """Run mutations against automated verifiers and export every manifest.
+
+    With --recipes the runs use the stored mutated containers: each recipe is
+    replayed on its source and must give its stored container byte for byte.
+    """
+    if recipes is not None and out_dir is not None:
+        raise _fail("--recipes and --out-dir cannot be combined")
+    if recipes is not None and not recipes.is_dir():
+        raise _fail(f"{recipes} is not a directory")
     adapters = {k: a for k, a in registry().items() if a.mode is AdapterMode.AUTOMATED}
     unknown = [key for key in verifiers or [] if key not in adapters]
     if unknown:
@@ -411,38 +463,57 @@ def run(
             raise _fail(f"{key} cannot run here: {health.detail}")
         else:
             typer.echo(f"Skipped verifier {key}: {health.detail}", err=True)
+    source_bytes = {path: _read(path) for path in sources}
     profiles_by_source: dict[Path, Profile] = {}
-    for path in sources:
-        profiles_by_source[path] = _profile(_read(path), HashAlgorithm.SHA256, signature_form)
+    for path, data in source_bytes.items():
+        profiles_by_source[path] = _profile(data, HashAlgorithm.SHA256, signature_form)
     forms = [p.signature_form for p in profiles_by_source.values()]
     if len(forms) != len(set(forms)):
         # One matrix per profile needs exactly one source per signature form.
         raise _fail("give at most one source per signature form")
+    plan = [
+        (path, Profile(hash_algorithm, profiles_by_source[path].signature_form), mutation)
+        for path in sources
+        for hash_algorithm in hashes or list(HashAlgorithm)
+        for mutation in mutations or list(MutationId)
+    ]
+    stored: list[Recipe] = []
+    if recipes is not None:
+        # Every stored recipe is checked before any verifier runs, so a missing or
+        # differing file stops the command without a partial run set.
+        for path, profile, mutation in plan:
+            stem = run_stem(path, mutation, profile.hash_algorithm)
+            result = _stored_mutation(recipes, stem, mutation, source_bytes[path], profile)
+            stored.append(result.recipe)
     if out_dir is not None:
         out_dir.mkdir(parents=True, exist_ok=True)
     manifests: list[tuple[str, RunManifest]] = []
-    for path in sources:
-        data = _read(path)
-        for hash_algorithm in hashes or list(HashAlgorithm):
-            profile = Profile(hash_algorithm, profiles_by_source[path].signature_form)
-            for mutation in mutations or list(MutationId):
-                try:
-                    result = apply(prepare(MutationRequest(mutation, profile), data), data)
-                except CoverageError as error:
-                    typer.echo(f"Skipped {mutation.value} on {path.name}: {error}", err=True)
-                    continue
-                stem = f"{path.stem}-{mutation.value}-{profile.hash_algorithm.value}"
-                if out_dir is not None:
-                    _write(out_dir / f"{stem}.aff4l", result.data)
-                    _write(out_dir / f"{stem}.recipe.json", result.recipe.to_json().encode())
-                for key in chosen:
-                    manifest = execute_run(adapters[key], result.recipe, result.data, profile)
-                    manifests.append((f"{stem}-{key}", manifest))
+    for index, (path, profile, mutation) in enumerate(plan):
+        data = source_bytes[path]
+        stem = run_stem(path, mutation, profile.hash_algorithm)
+        if recipes is not None:
+            result = apply(stored[index], data)
+        else:
+            try:
+                result = apply(prepare(MutationRequest(mutation, profile), data), data)
+            except CoverageError as error:
+                typer.echo(f"Skipped {mutation.value} on {path.name}: {error}", err=True)
+                continue
+            if out_dir is not None:
+                _write(out_dir / f"{stem}.aff4l", result.data)
+                _write(out_dir / f"{stem}.recipe.json", result.recipe.to_json().encode())
+        for key in chosen:
+            manifest = execute_run(adapters[key], result.recipe, result.data, profile)
+            manifests.append((f"{stem}-{key}", manifest))
     document = (
         to_csv(manifests)
         if output_format is ExportFormat.CSV
         else to_json({"sources": [p.name for p in sources]}, manifests)
     )
+    if csv_output is not None:
+        _write(csv_output, to_csv(manifests).encode("utf-8"))
+        # With the export on stdout, the message must not end up inside it.
+        typer.echo(f"Wrote {len(manifests)} runs to {csv_output}", err=output is None)
     if output is not None:
         _write(output, document.encode("utf-8"))
         typer.echo(f"Wrote {len(manifests)} runs to {output}")

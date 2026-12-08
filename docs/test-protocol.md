@@ -102,3 +102,13 @@ uv run coverage-lab run reference-cms.aff4l reference-raw.aff4l --format json --
 uv run coverage-lab matrix runs.json --hash sha256 --signature-form cms
 uv run coverage-lab matrix runs.json --hash sha512 --signature-form raw
 ```
+
+M8 and M9 generate fresh material on every `run`. To run verifiers on stored
+mutated containers instead, replay their recipes with `--recipes`; each recipe
+must reproduce its stored container byte for byte, and the hash profile of a
+run is the `<hash>` part of its file name. `--csv-output` writes the CSV from
+the same execution:
+
+```powershell
+uv run coverage-lab run reference-cms.aff4l reference-raw.aff4l --recipes mutated --format json --output runs.json --csv-output runs.csv
+```
