@@ -79,6 +79,11 @@ For each mutated container and each verifier, one run:
    protocol in `docs/verifiers/`, and record the verdict exactly as shown, the
    tool version from its About dialog, and a screenshot or log. Manual results
    are marked as manually recorded everywhere.
+   For a full experiment, record one row per distinct container in a table and
+   import it with the CLI instead of filling every run form (see "Importing
+   recorded manual results" in `docs/verifiers/README.md`). Runs with
+   identical container bytes share one observation; the shown text, the
+   screenshot file name and its SHA-256 are stored with every run.
 4. Record what the verifier reported, never what it should have reported:
    - reported invalid → Detected;
    - reported valid → Missed;

@@ -70,3 +70,52 @@ the test in the verifier's document with its date. As of 2026-11-27 no direct
 test has been run for any third-party verifier. On 2026-12-02 aff4-forensic
 0.1.2 was confirmed by direct test (`aff4-forensic-0.1.2.md`, "Direct test
 log"; `confirmed = true`). The factum-rs and Gemino tables are unconfirmed.
+
+## Importing recorded manual results
+
+factum-rs and Gemino are graphical tools, so a full experiment would need one
+web form per run. The CLI imports the observations instead, from a table with
+one row per distinct container:
+
+```
+verifier,file,sha256,verdict_shown,message_shown,screenshot
+```
+
+- `verifier` is `factum` or `gemino`. `sha256` is the SHA-256 of the exact
+  bytes the tool opened (a renamed copy keeps its digest). `verdict_shown` is
+  the text the tool displayed, copied verbatim. `screenshot` is a PNG or JPEG
+  (at most 5 MB) in the screenshot folder.
+- Command (PowerShell):
+
+  ```powershell
+  uv run coverage-lab import-manual results.csv reference-cms.aff4l reference-raw.aff4l `
+    --recipes stored --screenshots shots `
+    --tool-version "factum=Factum 2.6.0" --tool-version "gemino=v2.11.0" `
+    --output manual-runs.json --csv-output manual-runs.csv
+  ```
+
+  `--recipes` is the folder written by `run --out-dir`. Each recipe is replayed
+  on its source and must reproduce its stored container byte for byte; the
+  run's container digest is then looked up in the table, so one row fills every
+  run with identical bytes (for example the SHA-256 and SHA-512 profiles of a
+  mutation that does not touch the hash profile). The export has the format of
+  `run`, so `coverage-lab matrix manual-runs.json` reads it.
+- Verdict: the examiner's explicit `=> Valid`, `=> Invalid` or `=> Error` at the
+  end of `message_shown` wins; otherwise the shown text is read by the rule in
+  the adapter (`adapters/factum.py`: a cross mark is Invalid, a check mark or a
+  warning sign alone is Valid, "Verification failed" is Error; `gemino`:
+  `Done` is Valid, `Hash Verification Error` is Invalid, `Unable to Verify` is
+  Error). Text that matches no rule, or that also carries another verdict's
+  marker, is refused unless the note ends with an explicit verdict; it is never
+  guessed. A note that contradicts the shown text is refused.
+- The result is classified exactly as for the web form: the capability table of
+  the tool version decides Not supported, otherwise Invalid is Detected, Valid
+  is Missed and Error is Error. The tool version given must contain the
+  adapter's version (2.6.0, 2.11.0), because the table describes that version.
+- Every run stores `mode = manual`, `recorded_by = person`, the verbatim
+  `verdict_shown` and note, the screenshot file name and `evidence_sha256`.
+- Missing rows: every run needs a row, and the baseline (M12) rows are
+  required. The one exception is a verifier whose baseline for that source and
+  profile is not Valid (ADR 0002): its other runs without a row are not
+  counted, are listed as "Not run" and are left out of the export. A row that
+  matches no planned run is reported and ignored.

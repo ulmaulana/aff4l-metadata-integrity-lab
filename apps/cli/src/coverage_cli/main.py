@@ -5,8 +5,9 @@ the research write-up and CI.
 """
 
 import datetime as dt
+import hashlib
 import json
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any
@@ -39,6 +40,12 @@ from coverage_core.digests import container_digest
 from coverage_core.errors import CoverageError, MutationNotApplicable
 from coverage_core.export import to_csv, to_json
 from coverage_core.inspector import inspect
+from coverage_core.manual_import import (
+    PlannedContainer,
+    import_manual_runs,
+    read_observations,
+    resolve_verifier,
+)
 from coverage_core.mutations import (
     CATALOG,
     MutationId,
@@ -513,17 +520,26 @@ def _select_verifiers(verifiers: list[str] | None) -> tuple[dict[str, VerifierAd
     return adapters, chosen
 
 
-def _execute_plan(
+@dataclass(frozen=True, slots=True)
+class _PlannedRun:
+    """One container of the plan: its source, profile, file stem and mutation result."""
+
+    path: Path
+    profile: Profile
+    mutation: MutationId
+    stem: str
+    result: MutationResult
+
+
+def _plan_runs(
     sources: list[Path],
     mutations: list[MutationId] | None,
     hashes: list[HashAlgorithm] | None,
-    adapters: dict[str, VerifierAdapter],
-    chosen: list[str],
     signature_form: SignatureForm | None,
     recipes: Path | None,
     out_dir: Path | None,
-) -> list[tuple[str, RunManifest]]:
-    """Plan, optionally replay stored recipes, then run every chosen verifier."""
+) -> list[_PlannedRun]:
+    """Plan the runs and make their containers: replay stored recipes or prepare new ones."""
     if recipes is not None and not recipes.is_dir():
         raise _fail(f"{recipes} is not a directory")
     source_bytes = {path: _read(path) for path in sources}
@@ -540,27 +556,19 @@ def _execute_plan(
         for hash_algorithm in hashes or list(HashAlgorithm)
         for mutation in mutations or list(MutationId)
     ]
-    stored: list[Recipe] = []
-    if recipes is not None:
-        # Every stored recipe is checked before any verifier runs, so a missing or
-        # differing file stops the command without a partial run set.
-        replayable = []
-        for path, profile, mutation in plan:
-            stem = run_stem(path, mutation, profile.hash_algorithm)
-            if _never_stored(recipes, stem, mutation, path, source_bytes[path], profile):
-                continue
-            result = _stored_mutation(recipes, stem, mutation, source_bytes[path], profile)
-            stored.append(result.recipe)
-            replayable.append((path, profile, mutation))
-        plan = replayable
     if out_dir is not None:
         out_dir.mkdir(parents=True, exist_ok=True)
-    manifests: list[tuple[str, RunManifest]] = []
-    for index, (path, profile, mutation) in enumerate(plan):
+    planned: list[_PlannedRun] = []
+    for path, profile, mutation in plan:
         data = source_bytes[path]
         stem = run_stem(path, mutation, profile.hash_algorithm)
         if recipes is not None:
-            result = apply(stored[index], data)
+            # Every stored recipe is checked before any verifier runs, so a missing or
+            # differing file stops the command without a partial run set.
+            if _never_stored(recipes, stem, mutation, path, data, profile):
+                continue
+            stored = _stored_mutation(recipes, stem, mutation, data, profile)
+            result = apply(stored.recipe, data)
         else:
             try:
                 result = apply(prepare(MutationRequest(mutation, profile), data), data)
@@ -570,9 +578,28 @@ def _execute_plan(
             if out_dir is not None:
                 _write(out_dir / f"{stem}.aff4l", result.data)
                 _write(out_dir / f"{stem}.recipe.json", result.recipe.to_json().encode())
+        planned.append(_PlannedRun(path, profile, mutation, stem, result))
+    return planned
+
+
+def _execute_plan(
+    sources: list[Path],
+    mutations: list[MutationId] | None,
+    hashes: list[HashAlgorithm] | None,
+    adapters: dict[str, VerifierAdapter],
+    chosen: list[str],
+    signature_form: SignatureForm | None,
+    recipes: Path | None,
+    out_dir: Path | None,
+) -> list[tuple[str, RunManifest]]:
+    """Plan, optionally replay stored recipes, then run every chosen verifier."""
+    manifests: list[tuple[str, RunManifest]] = []
+    for item in _plan_runs(sources, mutations, hashes, signature_form, recipes, out_dir):
         for key in chosen:
-            manifest = execute_run(adapters[key], result.recipe, result.data, profile)
-            manifests.append((f"{stem}-{key}", manifest))
+            manifest = execute_run(
+                adapters[key], item.result.recipe, item.result.data, item.profile
+            )
+            manifests.append((f"{item.stem}-{key}", manifest))
     return manifests
 
 
@@ -675,6 +702,124 @@ def execute_plan(
         typer.echo(f"run {item.run_id}: {item.verifier} {item.recipe.mutation.value} {label}")
     _write(output, json.dumps({"manifests": manifests}, indent=2).encode("utf-8"))
     typer.echo(f"Wrote {len(manifests)} manifests to {output}")
+
+
+_EVIDENCE_LIMIT = 5 * 1024 * 1024  # the web form's limit for a screenshot
+_IMAGE_SIGNATURES = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")
+
+
+def _screenshot_digest(directory: Path, name: str) -> str:
+    """SHA-256 of one screenshot (PNG or JPEG, at most 5 MB) in the screenshot folder."""
+    if Path(name).name != name or name in {".", ".."}:
+        raise _fail(f"screenshot {name!r} must be a file name inside {directory}")
+    data = _read(directory / name)
+    if not data or len(data) > _EVIDENCE_LIMIT or not data.startswith(_IMAGE_SIGNATURES):
+        raise _fail(f"screenshot {name} is not a PNG or JPEG image of at most 5 MB")
+    return hashlib.sha256(data).hexdigest()
+
+
+def _tool_versions(values: list[str], adapters: dict[str, VerifierAdapter]) -> dict[str, str]:
+    versions: dict[str, str] = {}
+    for value in values:
+        name, separator, shown = value.partition("=")
+        if not separator:
+            raise _fail(f"--tool-version {value!r} must look like factum=<version shown>")
+        try:
+            versions[resolve_verifier(name.strip(), adapters)] = shown.strip()
+        except CoverageError as error:
+            raise _fail(str(error)) from error
+    return versions
+
+
+@app.command(name="import-manual")
+def import_manual(
+    table: Annotated[Path, typer.Argument(help="CSV of what the manual tools showed.")],
+    sources: Annotated[list[Path], typer.Argument(help="Source containers.")],
+    screenshots: Annotated[Path, typer.Option(help="Folder with the screenshots.")],
+    recipes: Annotated[
+        Path,
+        typer.Option(
+            help="Recipes and containers as `run --out-dir` wrote them; each is replayed "
+            "and must reproduce its stored container byte for byte."
+        ),
+    ],
+    tool_versions: Annotated[
+        list[str],
+        typer.Option(
+            "--tool-version",
+            help="Version the tool's About dialog shows, as <verifier>=<text>; repeat.",
+        ),
+    ],
+    mutations: Annotated[
+        list[MutationId] | None, typer.Option("--mutation", help="Repeat; default all.")
+    ] = None,
+    hashes: Annotated[
+        list[HashAlgorithm] | None, typer.Option("--hash", help="Repeat; default both.")
+    ] = None,
+    signature_form: Annotated[
+        SignatureForm | None, typer.Option(help="Profile form for unsigned sources.")
+    ] = None,
+    output_format: Annotated[ExportFormat, typer.Option("--format")] = ExportFormat.JSON,
+    output: Annotated[Path | None, typer.Option(help="Write the export here.")] = None,
+    csv_output: Annotated[
+        Path | None, typer.Option(help="Also write the runs as CSV here.")
+    ] = None,
+) -> None:
+    """Turn the results recorded from graphical tools (factum-rs, Gemino) into run manifests.
+
+    One row of the table fills every run whose container has the same SHA-256. The
+    export has the format of `run`, so `matrix` reads it. A run without a row stops the
+    import, unless the verifier's baseline for that source and profile is not Valid
+    (ADR 0002): those runs are not counted and are listed as not run.
+    """
+    adapters = registry()
+    try:
+        text = _read(table).decode("utf-8-sig")
+    except UnicodeDecodeError as error:
+        raise _fail(f"{table} is not UTF-8 text") from error
+    if not screenshots.is_dir():
+        raise _fail(f"{screenshots} is not a directory")
+    versions = _tool_versions(tool_versions, adapters)
+    planned = _plan_runs(sources, mutations, hashes, signature_form, recipes, None)
+    try:
+        observations = read_observations(text, adapters)
+        outcome = import_manual_runs(
+            [
+                PlannedContainer(
+                    item.stem,
+                    item.path.name,
+                    item.result.recipe,
+                    container_digest(item.result.data),
+                    item.profile,
+                )
+                for item in planned
+            ],
+            observations,
+            adapters,
+            tool_versions=versions,
+            screenshot_sha256=lambda name: _screenshot_digest(screenshots, name),
+            table_name=table.name,
+        )
+    except CoverageError as error:
+        raise _fail(f"{table}: {error}") from error
+    manifests = list(outcome.manifests)
+    for run_id, reason in outcome.not_run:
+        typer.echo(f"Not run {run_id}: {reason}", err=True)
+    for row in outcome.unused:
+        typer.echo(f"Row {row.row} ({row.verifier} {row.file}) matches no planned run", err=True)
+    document = (
+        to_csv(manifests)
+        if output_format is ExportFormat.CSV
+        else to_json({"sources": [p.name for p in sources]}, manifests)
+    )
+    if csv_output is not None:
+        _write(csv_output, to_csv(manifests).encode("utf-8"))
+        typer.echo(f"Wrote {len(manifests)} runs to {csv_output}", err=output is None)
+    if output is not None:
+        _write(output, document.encode("utf-8"))
+        typer.echo(f"Wrote {len(manifests)} runs to {output}")
+    else:
+        typer.echo(document, nl=False)
 
 
 @app.command()
