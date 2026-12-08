@@ -84,6 +84,8 @@ class BuildOptions:
     )
     created: dt.datetime | None = None
     seed: str | None = None
+    # False leaves out information.turtle.hashes (ablation configurations A2 and A6).
+    hash_file: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +101,7 @@ class BuildResult:
     signature_form: SignatureForm | None
     certificate_chain_pem: bytes | None
     signer_generated: bool
+    hash_file: bool = True
 
     def summary(self) -> dict[str, object]:
         """Build parameters for manifests and the container record."""
@@ -252,7 +255,11 @@ def build_container(options: BuildOptions, limits: ContainerLimits = DEFAULT_LIM
             *file_blocks,
         ]
     primary_bytes = (PREFIXES + "\n" + "\n".join(primary_parts)).encode("utf-8")
-    hashes_bytes = hash_file_text(volume, primary_bytes, algorithms).encode("utf-8")
+    hashes_bytes = (
+        hash_file_text(volume, primary_bytes, algorithms).encode("utf-8")
+        if options.hash_file
+        else None
+    )
 
     signature_member: Member | None = None
     chain_member: Member | None = None
@@ -289,7 +296,8 @@ def build_container(options: BuildOptions, limits: ContainerLimits = DEFAULT_LIM
     ]
     if secondary_member is not None:
         members.append(secondary_member)
-    members.append(Member(HASH_FILE, hashes_bytes))
+    if hashes_bytes is not None:
+        members.append(Member(HASH_FILE, hashes_bytes))
     if signature_member is not None and chain_member is not None:
         members += [signature_member, chain_member]
     members += [
@@ -313,4 +321,5 @@ def build_container(options: BuildOptions, limits: ContainerLimits = DEFAULT_LIM
         signature_form=signature_form,
         certificate_chain_pem=chain_pem,
         signer_generated=generated,
+        hash_file=options.hash_file,
     )

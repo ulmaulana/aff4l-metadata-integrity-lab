@@ -46,6 +46,11 @@ def _cell(value: object) -> str:
     return text
 
 
+def csv_cell(value: object) -> str:
+    """One CSV field, with spreadsheet formula prefixes neutralized."""
+    return _cell(value)
+
+
 def _row(run_id: str, manifest: RunManifest) -> list[str]:
     values: Mapping[str, object] = {
         "run_id": run_id,

@@ -6,14 +6,25 @@ the research write-up and CI.
 
 import datetime as dt
 import json
+from dataclasses import replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 
 from coverage_core import __version__
-from coverage_core.adapters import registry
+from coverage_core.ablation import (
+    CONFIGS,
+    AblationId,
+    AblationTable,
+    ablation_table,
+    build_containers,
+    execute,
+    plan,
+)
+from coverage_core.adapters import VerifierAdapter, registry
+from coverage_core.agreement import AgreementTable, compute_agreement
 from coverage_core.builder import (
     BuildOptions,
     EvidenceFile,
@@ -25,7 +36,7 @@ from coverage_core.capability import AdapterMode
 from coverage_core.coverage import MixedSourcesError, RunCell, build_matrix
 from coverage_core.diff import compare_members, hash_impact, member_diff
 from coverage_core.digests import container_digest
-from coverage_core.errors import CoverageError
+from coverage_core.errors import CoverageError, MutationNotApplicable
 from coverage_core.export import to_csv, to_json
 from coverage_core.inspector import inspect
 from coverage_core.mutations import (
@@ -105,6 +116,32 @@ def version() -> None:
     typer.echo(f"coverage-lab {__version__}")
 
 
+def _configured_options(
+    config: AblationId,
+    evidence: tuple[EvidenceFile, ...],
+    signature: SignatureChoice | None,
+    secondary: bool | None,
+    hashes: list[HashAlgorithm] | None,
+    chain: Path | None,
+    seed: str | None,
+    container_name: str,
+    key_type: KeyType,
+) -> BuildOptions:
+    spec = CONFIGS[config]
+    if secondary is not None or hashes or chain is not None:
+        raise _fail(
+            f"--config {config.value} fixes the secondary store, the digests and the "
+            "signature chain; do not combine it with --secondary, --hash or --chain"
+        )
+    if not spec.signed and signature not in (None, SignatureChoice.NONE):
+        raise _fail(f"{config.value} ({spec.title}) has no signature")
+    if spec.signed and signature is SignatureChoice.NONE:
+        raise _fail(f"{config.value} ({spec.title}) is signed; choose --signature cms or raw")
+    form = SignatureForm.RAW if signature is SignatureChoice.RAW else SignatureForm.CMS
+    options = spec.build_options(form, seed=seed, files=evidence, key_type=key_type)
+    return replace(options, container_name=container_name)
+
+
 @app.command()
 def build(
     output: Annotated[Path, typer.Argument(help="Container file to write.")],
@@ -112,13 +149,26 @@ def build(
         list[Path] | None,
         typer.Option("--file", help="Evidence file; repeat. Default: the bundled samples."),
     ] = None,
-    secondary: Annotated[bool, typer.Option(help="Write information.turtle.2.")] = True,
-    hashes: Annotated[
-        list[HashAlgorithm] | None, typer.Option("--hash", help="Digest algorithm; repeat.")
+    secondary: Annotated[
+        bool | None, typer.Option(help="Write information.turtle.2. Default: yes.")
     ] = None,
-    signature: Annotated[SignatureChoice, typer.Option(help="Signature form.")] = (
-        SignatureChoice.CMS
-    ),
+    hashes: Annotated[
+        list[HashAlgorithm] | None,
+        typer.Option("--hash", help="Digest algorithm; repeat. Default: both."),
+    ] = None,
+    signature: Annotated[
+        SignatureChoice | None,
+        typer.Option(help="Signature form: cms (default), raw or none."),
+    ] = None,
+    config: Annotated[
+        AblationId | None,
+        typer.Option(
+            "--config",
+            help="Named ablation configuration A0 to A6 (docs/research gap.md section 6). "
+            "It fixes the hash file, the signature and the secondary store; --signature "
+            "then only picks the signature form (cms or raw) of a signed configuration.",
+        ),
+    ] = None,
     key_type: Annotated[KeyType, typer.Option(help="Key type of a generated chain.")] = (
         KeyType.RSA_2048
     ),
@@ -135,33 +185,48 @@ def build(
     if files:
         now = dt.datetime.now(dt.UTC)
         evidence = tuple(EvidenceFile(p.name, _read(p), "/" + p.name, now) for p in files)
-    signature_options = None
-    if signature is not SignatureChoice.NONE:
-        material = None
-        if chain is not None and key is not None:
-            try:
-                material = load_signing_material(_read(chain), _read(key))
-            except CoverageError as error:
-                raise _fail(str(error)) from error
-        signature_options = SignatureOptions(
-            SignatureForm(signature.value), material=material, key_type=key_type
+    if config is not None:
+        options = _configured_options(
+            config,
+            evidence,
+            signature,
+            secondary,
+            hashes,
+            chain,
+            seed,
+            name or output.name,
+            key_type,
+        )
+    else:
+        signature_options = None
+        if signature is not SignatureChoice.NONE:
+            material = None
+            if chain is not None and key is not None:
+                try:
+                    material = load_signing_material(_read(chain), _read(key))
+                except CoverageError as error:
+                    raise _fail(str(error)) from error
+            signature_options = SignatureOptions(
+                SignatureForm((signature or SignatureChoice.CMS).value),
+                material=material,
+                key_type=key_type,
+            )
+        options = BuildOptions(
+            files=evidence,
+            container_name=name or output.name,
+            secondary=True if secondary is None else secondary,
+            hash_algorithms=tuple(hashes or (HashAlgorithm.SHA256, HashAlgorithm.SHA512)),
+            signature=signature_options,
+            seed=seed,
         )
     try:
-        result = build_container(
-            BuildOptions(
-                files=evidence,
-                container_name=name or output.name,
-                secondary=secondary,
-                hash_algorithms=tuple(hashes or (HashAlgorithm.SHA256, HashAlgorithm.SHA512)),
-                signature=signature_options,
-                seed=seed,
-            )
-        )
+        result = build_container(options)
     except (CoverageError, ValueError) as error:
         raise _fail(str(error)) from error
     _write(output, result.data)
     if output_format is Format.JSON:
-        _emit({"path": str(output), **result.summary()})
+        # hash_file tells A2 and A6 apart from a container whose hash file was kept.
+        _emit({"path": str(output), **result.summary(), "hash_file": result.hash_file})
         return
     typer.echo(f"Wrote {output} ({len(result.data)} bytes)")
     typer.echo(f"volume   {result.volume_arn}")
@@ -407,6 +472,110 @@ def _stored_mutation(
         raise _fail(f"{recipe_path}: {error} ({container_path})") from error
 
 
+def _never_stored(
+    directory: Path,
+    stem: str,
+    mutation: MutationId,
+    source_path: Path,
+    source: bytes,
+    profile: Profile,
+) -> bool:
+    """True when no file of <stem> exists because the mutation is not applicable to the
+    source (ADR 0009): `run --out-dir` and `ablation` never write one. Such a mutation is
+    skipped, as without --recipes; a missing file of an applicable mutation is an error."""
+    if (directory / f"{stem}.recipe.json").exists() or (directory / f"{stem}.aff4l").exists():
+        return False
+    try:
+        prepare(MutationRequest(mutation, profile), source)
+    except MutationNotApplicable as error:
+        typer.echo(f"Skipped {mutation.value} on {source_path.name}: {error}", err=True)
+        return True
+    except CoverageError:
+        pass  # reported as a missing file by _stored_mutation
+    return False
+
+
+def _select_verifiers(verifiers: list[str] | None) -> tuple[dict[str, VerifierAdapter], list[str]]:
+    """The automated adapters and the keys that can run here (all healthy ones by default)."""
+    adapters = {k: a for k, a in registry().items() if a.mode is AdapterMode.AUTOMATED}
+    unknown = [key for key in verifiers or [] if key not in adapters]
+    if unknown:
+        raise _fail(f"no automated verifier named {', '.join(unknown)}")
+    chosen: list[str] = []
+    for key in verifiers or list(adapters):
+        health = adapters[key].health()
+        if health.ok:
+            chosen.append(key)
+        elif verifiers:
+            raise _fail(f"{key} cannot run here: {health.detail}")
+        else:
+            typer.echo(f"Skipped verifier {key}: {health.detail}", err=True)
+    return adapters, chosen
+
+
+def _execute_plan(
+    sources: list[Path],
+    mutations: list[MutationId] | None,
+    hashes: list[HashAlgorithm] | None,
+    adapters: dict[str, VerifierAdapter],
+    chosen: list[str],
+    signature_form: SignatureForm | None,
+    recipes: Path | None,
+    out_dir: Path | None,
+) -> list[tuple[str, RunManifest]]:
+    """Plan, optionally replay stored recipes, then run every chosen verifier."""
+    if recipes is not None and not recipes.is_dir():
+        raise _fail(f"{recipes} is not a directory")
+    source_bytes = {path: _read(path) for path in sources}
+    profiles_by_source: dict[Path, Profile] = {}
+    for path, data in source_bytes.items():
+        profiles_by_source[path] = _profile(data, HashAlgorithm.SHA256, signature_form)
+    forms = [p.signature_form for p in profiles_by_source.values()]
+    if len(forms) != len(set(forms)):
+        # One matrix per profile needs exactly one source per signature form.
+        raise _fail("give at most one source per signature form")
+    plan = [
+        (path, Profile(hash_algorithm, profiles_by_source[path].signature_form), mutation)
+        for path in sources
+        for hash_algorithm in hashes or list(HashAlgorithm)
+        for mutation in mutations or list(MutationId)
+    ]
+    stored: list[Recipe] = []
+    if recipes is not None:
+        # Every stored recipe is checked before any verifier runs, so a missing or
+        # differing file stops the command without a partial run set.
+        replayable = []
+        for path, profile, mutation in plan:
+            stem = run_stem(path, mutation, profile.hash_algorithm)
+            if _never_stored(recipes, stem, mutation, path, source_bytes[path], profile):
+                continue
+            result = _stored_mutation(recipes, stem, mutation, source_bytes[path], profile)
+            stored.append(result.recipe)
+            replayable.append((path, profile, mutation))
+        plan = replayable
+    if out_dir is not None:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    manifests: list[tuple[str, RunManifest]] = []
+    for index, (path, profile, mutation) in enumerate(plan):
+        data = source_bytes[path]
+        stem = run_stem(path, mutation, profile.hash_algorithm)
+        if recipes is not None:
+            result = apply(stored[index], data)
+        else:
+            try:
+                result = apply(prepare(MutationRequest(mutation, profile), data), data)
+            except CoverageError as error:
+                typer.echo(f"Skipped {mutation.value} on {path.name}: {error}", err=True)
+                continue
+            if out_dir is not None:
+                _write(out_dir / f"{stem}.aff4l", result.data)
+                _write(out_dir / f"{stem}.recipe.json", result.recipe.to_json().encode())
+        for key in chosen:
+            manifest = execute_run(adapters[key], result.recipe, result.data, profile)
+            manifests.append((f"{stem}-{key}", manifest))
+    return manifests
+
+
 @app.command()
 def run(
     sources: Annotated[list[Path], typer.Argument(help="Source containers.")],
@@ -448,63 +617,10 @@ def run(
     """
     if recipes is not None and out_dir is not None:
         raise _fail("--recipes and --out-dir cannot be combined")
-    if recipes is not None and not recipes.is_dir():
-        raise _fail(f"{recipes} is not a directory")
-    adapters = {k: a for k, a in registry().items() if a.mode is AdapterMode.AUTOMATED}
-    unknown = [key for key in verifiers or [] if key not in adapters]
-    if unknown:
-        raise _fail(f"no automated verifier named {', '.join(unknown)}")
-    chosen: list[str] = []
-    for key in verifiers or list(adapters):
-        health = adapters[key].health()
-        if health.ok:
-            chosen.append(key)
-        elif verifiers:
-            raise _fail(f"{key} cannot run here: {health.detail}")
-        else:
-            typer.echo(f"Skipped verifier {key}: {health.detail}", err=True)
-    source_bytes = {path: _read(path) for path in sources}
-    profiles_by_source: dict[Path, Profile] = {}
-    for path, data in source_bytes.items():
-        profiles_by_source[path] = _profile(data, HashAlgorithm.SHA256, signature_form)
-    forms = [p.signature_form for p in profiles_by_source.values()]
-    if len(forms) != len(set(forms)):
-        # One matrix per profile needs exactly one source per signature form.
-        raise _fail("give at most one source per signature form")
-    plan = [
-        (path, Profile(hash_algorithm, profiles_by_source[path].signature_form), mutation)
-        for path in sources
-        for hash_algorithm in hashes or list(HashAlgorithm)
-        for mutation in mutations or list(MutationId)
-    ]
-    stored: list[Recipe] = []
-    if recipes is not None:
-        # Every stored recipe is checked before any verifier runs, so a missing or
-        # differing file stops the command without a partial run set.
-        for path, profile, mutation in plan:
-            stem = run_stem(path, mutation, profile.hash_algorithm)
-            result = _stored_mutation(recipes, stem, mutation, source_bytes[path], profile)
-            stored.append(result.recipe)
-    if out_dir is not None:
-        out_dir.mkdir(parents=True, exist_ok=True)
-    manifests: list[tuple[str, RunManifest]] = []
-    for index, (path, profile, mutation) in enumerate(plan):
-        data = source_bytes[path]
-        stem = run_stem(path, mutation, profile.hash_algorithm)
-        if recipes is not None:
-            result = apply(stored[index], data)
-        else:
-            try:
-                result = apply(prepare(MutationRequest(mutation, profile), data), data)
-            except CoverageError as error:
-                typer.echo(f"Skipped {mutation.value} on {path.name}: {error}", err=True)
-                continue
-            if out_dir is not None:
-                _write(out_dir / f"{stem}.aff4l", result.data)
-                _write(out_dir / f"{stem}.recipe.json", result.recipe.to_json().encode())
-        for key in chosen:
-            manifest = execute_run(adapters[key], result.recipe, result.data, profile)
-            manifests.append((f"{stem}-{key}", manifest))
+    adapters, chosen = _select_verifiers(verifiers)
+    manifests = _execute_plan(
+        sources, mutations, hashes, adapters, chosen, signature_form, recipes, out_dir
+    )
     document = (
         to_csv(manifests)
         if output_format is ExportFormat.CSV
@@ -611,3 +727,184 @@ def matrix(
     for summary in built.column_summaries:
         note = "" if summary.counts else " (baseline not valid; not counted)"
         typer.echo(f"{summary.verifier}: {summary.detected} / {summary.supported} detected{note}")
+
+
+def _write_tables(out_dir: Path, stem: str, table: AblationTable | AgreementTable) -> None:
+    """The CSV, JSON and Markdown exports of one generated table."""
+    _write(out_dir / f"{stem}.csv", table.to_csv().encode("utf-8"))
+    _write(
+        out_dir / f"{stem}.json",
+        json.dumps(table.to_dict(), indent=2, ensure_ascii=False).encode("utf-8"),
+    )
+    _write(out_dir / f"{stem}.md", table.to_markdown().encode("utf-8"))
+
+
+def _tag_repeat(document: dict[str, Any], index: int) -> dict[str, Any]:
+    """Give each repeat's runs their own ids, so a disagreement names the run of each repeat."""
+    for item in document["runs"]:
+        item["run_id"] = f"{item['run_id']}-repeat{index}"
+    return document
+
+
+def _write_documents(out_dir: Path, documents: list[dict[str, Any]]) -> None:
+    for index, document in enumerate(documents, start=1):
+        _write(
+            out_dir / f"runs-{index}.json",
+            json.dumps(document, indent=2, ensure_ascii=False).encode("utf-8"),
+        )
+
+
+@app.command(name="ablation")
+def ablation_command(
+    out_dir: Annotated[Path, typer.Argument(help="Directory for containers, runs and tables.")],
+    configs: Annotated[
+        list[AblationId] | None,
+        typer.Option("--config", help="Configuration A0 to A6; repeat. Default: all."),
+    ] = None,
+    forms: Annotated[
+        list[SignatureForm] | None,
+        typer.Option("--signature-form", help="Signature form; repeat. Default: both."),
+    ] = None,
+    hashes: Annotated[
+        list[HashAlgorithm] | None, typer.Option("--hash", help="Profile digest; default both.")
+    ] = None,
+    mutations: Annotated[
+        list[MutationId] | None, typer.Option("--mutation", help="Repeat; default all.")
+    ] = None,
+    verifiers: Annotated[
+        list[str] | None,
+        typer.Option("--verifier", help="Automated verifier key; repeat. Default: reference."),
+    ] = None,
+    seed: Annotated[str, typer.Option(help="Seed prefix for the containers.")] = "ablation",
+    run_set_id: Annotated[str | None, typer.Option(help="Id recorded in every export.")] = None,
+    repeats: Annotated[
+        int, typer.Option(min=1, help="Run the plan this many times on the same bytes.")
+    ] = 1,
+) -> None:
+    """Build every configuration, run the mutation catalog and export the ablation table (R5).
+
+    Writes containers/, mutated/ (containers and recipes, readable by `run --recipes`),
+    runs-<n>.json (every manifest with its configuration), ablation.csv/.json/.md and,
+    with --repeats above 1, agreement.csv/.json/.md (R6). A mutation whose element the
+    configuration does not contain is not run; it is listed as n/a (ADR 0009).
+    """
+    adapters, chosen = _select_verifiers(verifiers or ["reference"])
+    chosen_adapters = {key: adapters[key] for key in chosen}
+    identifier = run_set_id or f"ablation-{seed}"
+    try:
+        containers = build_containers(
+            configs or list(AblationId), forms or list(SignatureForm), seed=seed
+        )
+        planned = plan(containers, hashes or list(HashAlgorithm), mutations)
+    except (CoverageError, ValueError) as error:
+        raise _fail(str(error)) from error
+    (out_dir / "containers").mkdir(parents=True, exist_ok=True)
+    for container in containers:
+        _write(out_dir / "containers" / f"{container.name}.aff4l", container.data)
+    (out_dir / "mutated").mkdir(parents=True, exist_ok=True)
+    for item in planned:
+        if item.recipe is not None and item.mutated is not None:
+            _write(out_dir / "mutated" / f"{item.stem}.aff4l", item.mutated)
+            _write(out_dir / "mutated" / f"{item.stem}.recipe.json", item.recipe.to_json().encode())
+    documents: list[dict[str, Any]] = []
+    for index in range(1, repeats + 1):
+        run_set = {"id": identifier, "seed": seed, "repeat": index}
+        document = execute(planned, chosen_adapters, run_set).to_document()
+        documents.append(_tag_repeat(document, index) if repeats > 1 else document)
+    _write_documents(out_dir, documents)
+    try:
+        table = ablation_table(documents[0])
+    except ValueError as error:
+        raise _fail(str(error)) from error
+    _write_tables(out_dir, "ablation", table)
+    if repeats > 1:
+        _write_tables(out_dir, "agreement", compute_agreement(documents))
+    typer.echo(f"Wrote {len(documents[0]['runs'])} runs x {repeats} to {out_dir}", err=True)
+    typer.echo(table.to_markdown(), nl=False)
+
+
+@app.command()
+def repeat(
+    sources: Annotated[list[Path], typer.Argument(help="Source containers.")],
+    recipes: Annotated[
+        Path, typer.Option(help="Stored recipes and mutated containers, as `run --out-dir` wrote.")
+    ],
+    out_dir: Annotated[Path, typer.Option(help="Directory for runs-<n>.json and agreement.*")],
+    times: Annotated[int, typer.Option(min=2, help="Number of repeats.")] = 3,
+    mutations: Annotated[
+        list[MutationId] | None, typer.Option("--mutation", help="Repeat; default all.")
+    ] = None,
+    hashes: Annotated[
+        list[HashAlgorithm] | None, typer.Option("--hash", help="Repeat; default both.")
+    ] = None,
+    verifiers: Annotated[
+        list[str] | None, typer.Option("--verifier", help="Automated verifier key; repeat.")
+    ] = None,
+    signature_form: Annotated[
+        SignatureForm | None, typer.Option(help="Profile form for unsigned sources.")
+    ] = None,
+    run_set_id: Annotated[str | None, typer.Option(help="Id recorded in every export.")] = None,
+) -> None:
+    """Run one plan several times on the same stored containers and report agreement (R6).
+
+    Every pass replays the stored recipes, so the mutated bytes are identical
+    in all repeats. Writes runs-<n>.json and agreement.csv/.json/.md.
+    """
+    adapters, chosen = _select_verifiers(verifiers)
+    identifier = run_set_id or "repeatability"
+    documents: list[dict[str, Any]] = []
+    for index in range(1, times + 1):
+        manifests = _execute_plan(
+            sources, mutations, hashes, adapters, chosen, signature_form, recipes, None
+        )
+        counted = len(manifests)
+        documents.append(
+            _tag_repeat(
+                json.loads(
+                    to_json(
+                        {
+                            "id": identifier,
+                            "purpose": "repeatability",
+                            "repeat": index,
+                            "sources": [p.name for p in sources],
+                        },
+                        manifests,
+                    )
+                ),
+                index,
+            )
+        )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    _write_documents(out_dir, documents)
+    table = compute_agreement(documents)
+    _write_tables(out_dir, "agreement", table)
+    typer.echo(f"Wrote {times} repeats of {counted} runs to {out_dir}", err=True)
+    typer.echo(table.to_markdown(), nl=False)
+
+
+@app.command()
+def agreement(
+    exports: Annotated[
+        list[Path], typer.Argument(help="Run exports of the repeats (two or more).")
+    ],
+    out_dir: Annotated[
+        Path | None, typer.Option(help="Write agreement.csv/.json/.md here.")
+    ] = None,
+) -> None:
+    """Per-cell agreement between repeated run exports (R6). Prints Markdown."""
+    documents = []
+    for path in exports:
+        try:
+            document = json.loads(_read(path).decode("utf-8"))
+            document["runs"]
+        except (ValueError, KeyError, TypeError) as error:
+            raise _fail(f"{path} is not a run export: {error}") from error
+        documents.append(document)
+    try:
+        table = compute_agreement(documents)
+    except (ValueError, KeyError, TypeError) as error:
+        raise _fail(str(error)) from error
+    if out_dir is not None:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        _write_tables(out_dir, "agreement", table)
+    typer.echo(table.to_markdown(), nl=False)

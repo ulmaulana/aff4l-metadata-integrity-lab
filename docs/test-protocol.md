@@ -112,3 +112,58 @@ the same execution:
 ```powershell
 uv run coverage-lab run reference-cms.aff4l reference-raw.aff4l --recipes mutated --format json --output runs.json --csv-output runs.csv
 ```
+
+## 6. Ablation study (R5)
+
+Each configuration of `docs/research gap.md` section 6 can be built by name;
+`--signature` then only chooses the form of a signed configuration:
+
+```powershell
+uv run coverage-lab build a2-cms.aff4l --config A2 --signature cms --seed ablation
+```
+
+`ablation` builds every configuration for both signature forms, runs the
+mutation catalog with the reference verifier (add `--verifier` for others),
+and writes `containers/`, `mutated/` (containers and recipes), `runs-1.json`
+(every manifest with its configuration), and `ablation.csv`, `ablation.json`
+and `ablation.md`. The table is computed from `runs-1.json`, per verifier,
+hash profile and signature form.
+
+```powershell
+uv run coverage-lab ablation ablation-out --seed ablation --run-set-id ablation-2026-12
+```
+
+A mutation that targets an element the configuration lacks is not run and is
+listed as `n/a`; it is excluded from the fractions (ADR 0009). A verifier's
+fraction counts only when its baseline run (M12) is valid in that
+configuration; otherwise the table says "not counted".
+
+The seed fixes the resource names, so an unsigned configuration rebuilds byte
+for byte. A signed configuration gets a newly generated test key at every
+build, so its bytes differ between builds: keep `containers/` and `mutated/`
+and replay them with `repeat --recipes` (section 7), which skips the
+mutations the ablation listed as `n/a`.
+
+## 7. Repeatability (R6)
+
+Run the same plan three times on the same stored containers and compare. The
+mutated bytes are identical in every repeat because each pass replays the
+stored recipes:
+
+```powershell
+uv run coverage-lab run reference-cms.aff4l --out-dir mutated --format json --output runs.json
+uv run coverage-lab repeat reference-cms.aff4l --recipes mutated --out-dir repeat-out --times 3
+```
+
+`repeat` writes `runs-1.json` to `runs-3.json` and `agreement.csv`,
+`agreement.json` and `agreement.md`. `ablation --repeats 3` does the same for
+the ablation containers. Agreement can also be computed from any saved run
+exports:
+
+```powershell
+uv run coverage-lab agreement runs-1.json runs-2.json runs-3.json --out-dir agreement-out
+```
+
+A cell agrees when every repeat recorded the same result (the baseline verdict
+for M12). A disagreement lists the run id of each repeat. Every table export
+carries the specification revision, the verifier versions and the export time.
