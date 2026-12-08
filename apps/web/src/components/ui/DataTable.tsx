@@ -177,7 +177,7 @@ export function DataTable<TData extends RowData>({
                   key={header.id}
                   scope="col"
                   className={cn(
-                    "h-11 border-b border-b-hairline-dark px-sm align-middle type-label-sm text-secondary",
+                    "h-11 border-b border-b-hairline-dark px-sm align-middle whitespace-nowrap type-label-sm text-secondary",
                     header.column.columnDef.meta?.align === "end" ? "text-right" : "text-left",
                   )}
                 >
@@ -196,7 +196,7 @@ export function DataTable<TData extends RowData>({
               <Fragment key={row.id}>
                 <tr className="h-11">
                   {expandable ? (
-                    <td className={cn(cellBorders, "px-xs align-middle")}>
+                    <td className={cn(cellBorders, "px-xs py-xs align-middle")}>
                       <IconButton
                         icon={isOpen ? "arrow-down" : "arrow-right"}
                         label={`Details for ${getRowLabel(row.original)}`}
@@ -222,7 +222,7 @@ export function DataTable<TData extends RowData>({
                         key={cell.id}
                         className={cn(
                           cellBorders,
-                          "px-sm align-middle",
+                          "px-sm py-xs align-middle",
                           meta?.align === "end" && "text-right tabular-nums",
                           meta?.mono === true && "type-code-sm",
                         )}

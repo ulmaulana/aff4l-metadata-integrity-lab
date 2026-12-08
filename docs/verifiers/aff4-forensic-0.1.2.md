@@ -1,8 +1,9 @@
 # Verifier: aff4-forensic 0.1.2
 
-Research date: 2026-11-27. Status: from source, direct test pending. Nothing in
-this document comes from running the library; every statement cites the crate
-source, the crates.io API or the command that produced it.
+Research date: 2026-11-27. Direct test date: 2026-12-02. Status: confirmed by
+direct test on Linux (`rust:1.87-bookworm` + `aff4-forensic-harness` 0.1.0
+against real lab containers). Every statement below cites either the crate
+source, the crates.io API, or the exact observed command and output.
 
 ## What it is
 
@@ -129,8 +130,8 @@ argv, as a list (no shell):
 ["/opt/coverage/verifiers/aff4-forensic-harness", "<absolute path of the mutated container>"]
 ```
 
-On the Windows development machine the binary is not available (no Rust
-toolchain; CLAUDE.md "Development environment").
+On Windows, the binary is not built locally unless a Rust toolchain is
+installed.
 
 stdout carries exactly one JSON object on one line:
 
@@ -179,7 +180,8 @@ for its error text, and the verdict is Error either way.
 ## Capability table
 
 `packages/core/src/coverage_core/capabilities/aff4-forensic-0.1.2.toml`,
-`mode = "automated"`, `confirmed = false`.
+`mode = "automated"`, `confirmed = true` (confirmed 2026-12-02; see "Direct test
+log").
 
 | Protection | Value | Evidence |
 | --- | --- | --- |
@@ -210,20 +212,50 @@ toolchain pinned to 1.87.0 in `rust-toolchain.toml`; aff4 0.2.6 uses
   `aff4-forensic -> zip`). All 59 registry crates declare a `rust_version` of
   at most 1.87 or none. If `cargo build --locked` rejects the file, run
   `cargo build` once without `--locked` and commit the rewritten lock.
-- Build status: unverified. Cargo is not installed on the development machine;
-  the first build and `cargo test` happen on the Linux server and in CI.
+- Build status: verified on 2026-12-02 in `rust:1.87-bookworm` (`rustc 1.87.0`):
+  `cargo test --locked` passed 18/18 tests and `cargo build --locked --release`
+  accepted `Cargo.lock` without modification.
 - Tests: JSON mapping unit tests in `src/report.rs`; end-to-end tests in
   `src/main.rs` that run the real `audit_image` on synthetic ZIP fixtures built
   in the test (an ImageStream with a matching SHA-256, one with a wrong SHA-256,
   a non-ZIP file, a ZipSegment-only AFF4-L container), plus usage and I/O errors.
 
-## Open questions (need direct testing or the owner's decision)
+## Direct test log (2026-12-02)
 
-1. Confirm by running the harness on a lab baseline container that the result
-   is verdict `error`, exit 3, `not a valid AFF4 image: no aff4:ImageStream
-   found in metadata`.
+1. **Harness build and unit/integration tests (`rust:1.87-bookworm`, Rust 1.87.0):**
+   - Command: `cargo test --locked && cargo build --locked --release` in
+     `tools/aff4-forensic-harness`.
+   - Observed result: `Cargo.lock` accepted as-is; **18 passed; 0 failed**
+     (including `zip_segment_logical_container_is_refused_by_the_library`,
+     `image_stream_with_matching_hash_is_valid`, and
+     `image_stream_with_wrong_hash_is_invalid_with_a_mismatch_finding`).
+2. **Direct run on lab reference containers (`reference-cms.aff4l` and `reference-raw.aff4l`):**
+   - Containers built with `coverage-lab build`:
+     - CMS container SHA-256: `ed43f9453ff9fd789fe235f9922959851b3bffc39342e7782a73811da28f525c`
+     - Raw container SHA-256: `864e56a65133e2028354ef94802ec5ee81268f1aed77c03c3cadd2dbb3cba5a6`
+   - Command: `aff4-forensic-harness <container.aff4l>`
+   - Observed result (identical for both CMS and Raw baselines):
+     - Exit code: `3`
+     - stdout:
+       ```json
+       {"checks":[{"detail":"not a valid AFF4 image: no aff4:ImageStream found in metadata","name":"audit_image","outcome":"error"}],"error":"not a valid AFF4 image: no aff4:ImageStream found in metadata","harness_version":"0.1.0","library":"aff4-forensic","library_version":"0.1.2","verdict":"error"}
+       ```
+3. **Full protocol matrix (`coverage-lab run` and `coverage-lab execute-plan`):**
+   - Ran all 4 profiles (`SHA-256` and `SHA-512` × `cms` and `raw`) across
+     `M1`–`M12` (48 `aff4-forensic` runs alongside 48 `reference` runs).
+   - Every `M12` baseline ended with verdict `Error` (exit 3, message above),
+     and every `M1`–`M11` mutation resolved to `Not supported` under the
+     capability table (`0 / 0 detected (baseline not valid; not counted)`).
+   - Executed `coverage-lab execute-plan` against the demonstration run set's
+     import plan and imported all 48 verified manifests.
+
+## Resolved questions (confirmed 2026-12-02)
+
+1. Confirmed: on both CMS and Raw lab baseline containers, the harness exits `3`
+   with verdict `error` and `not a valid AFF4 image: no aff4:ImageStream found
+   in metadata`.
 2. Decided (owner, 2026-11-27): aff4-forensic stays in the matrix, even though
    a baseline of Error makes the gate in `docs/adr/0002-baseline-verdict.md`
    block its other runs.
-3. Confirm that the hand-derived `Cargo.lock` is accepted by
-   `cargo build --locked` on Rust 1.87.0.
+3. Confirmed: `Cargo.lock` is accepted unchanged by `cargo build --locked` and
+   `cargo test --locked` on Rust 1.87.0.
